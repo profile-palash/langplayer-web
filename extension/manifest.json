@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "LangPlayer Stream Bridge",
+  "version": "2.0.0",
+  "description": "Optional companion for LangPlayer: lets it stream non-CORS / LAN HTTP video links.",
+  "permissions": [
+    "declarativeNetRequestWithHostAccess"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "icons": {
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
