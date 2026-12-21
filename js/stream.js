@@ -82,6 +82,15 @@ export class ExtensionBridge {
 const sources = new Map(); // id -> { mode, file, url, onBytes }
 let scope = null;
 let bridgeRef = null;
+let pingTimer = null;
+let cleanupBound = false;
+
+export function stopServiceWorkerKeepalive() {
+  if (pingTimer !== null) {
+    clearInterval(pingTimer);
+    pingTimer = null;
+  }
+}
 
 export async function initServiceWorker(bridge) {
   bridgeRef = bridge;
@@ -98,7 +107,13 @@ export async function initServiceWorker(bridge) {
         setTimeout(resolve, 5000);
       });
     }
-    setInterval(() => navigator.serviceWorker.controller?.postMessage({ type: "ping" }), 20000);
+    stopServiceWorkerKeepalive();
+    pingTimer = setInterval(() => navigator.serviceWorker.controller?.postMessage({ type: "ping" }), 20000);
+    if (!cleanupBound) {
+      cleanupBound = true;
+      window.addEventListener("pagehide", stopServiceWorkerKeepalive);
+      window.addEventListener("beforeunload", stopServiceWorkerKeepalive);
+    }
     return Boolean(navigator.serviceWorker.controller);
   } catch {
     return false;
@@ -180,6 +195,7 @@ export async function probeRemote(url, bridge, swReady) {
   const name = prepared?.filename || nameFromUrl(finalUrl);
   const type = guessType(name, prepared?.contentType);
 
+  let corsBlocked = false;
   if (swReady) {
     const ctrl = new AbortController();
     try {
@@ -188,12 +204,13 @@ export async function probeRemote(url, bridge, swReady) {
       const m = cr && cr.match(/\/(\d+)\s*$/);
       const size = m ? Number(m[1]) : Number(res.headers.get("content-length") || 0);
       ctrl.abort();
-      if (res.status === 206 && size > 0) return { mode: "net", url: finalUrl, size, type, name, note };
+      if (res.status === 206 && size > 0) return { mode: "net", url: finalUrl, size, type, name, note, corsBlocked: false };
       if (res.status === 200) note = "Server does not support seeking (no HTTP Range)";
     } catch {
       // CORS or mixed content: fall through to the extension relay
+      corsBlocked = true;
     }
-    if (prepared?.totalSize > 0) return { mode: "relay", url: finalUrl, size: prepared.totalSize, type, name, note };
+    if (prepared?.totalSize > 0) return { mode: "relay", url: finalUrl, size: prepared.totalSize, type, name, note, corsBlocked: false };
   }
-  return { mode: "direct", url: finalUrl, size: prepared?.totalSize || 0, type, name, note };
+  return { mode: "direct", url: finalUrl, size: prepared?.totalSize || 0, type, name, note, corsBlocked };
 }

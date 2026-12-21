@@ -6,7 +6,7 @@
 //    to the page's subtitle demuxer on the way. The video element stays in charge of buffering and
 //    seeking; subtitles ride along on the same download — the way mpv demuxes one stream.
 
-const VERSION = "langplayer-v2";
+const VERSION = "langplayer-v5";
 const SHELL = [
   "./",
   "index.html",
@@ -18,6 +18,10 @@ const SHELL = [
   "js/mkv.js",
   "js/subtitles.js",
   "js/translate.js",
+  "./js/wordstore.js",
+  "./js/learning.js",
+  "./js/opensubtitles.js",
+  "./js/google.js",
   "icons/icon.svg",
   "icons/icon-192.png",
   "icons/icon-512.png"
@@ -29,7 +33,15 @@ const LOCAL_CHUNK = 2 * 1024 * 1024;
 const TRACK_TYPE_LOGO = 0x10; // a track type browsers ignore: used to hide unselected audio tracks
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).catch(() => {}));
+  event.waitUntil((async () => {
+    const cache = await caches.open(VERSION);
+    const results = await Promise.allSettled(SHELL.map((url) => cache.add(url)));
+    results.forEach((res, i) => {
+      if (res.status === "rejected") {
+        console.warn(`[sw] Failed to precache ${SHELL[i]}:`, res.reason);
+      }
+    });
+  })());
   self.skipWaiting();
 });
 
@@ -55,7 +67,7 @@ self.addEventListener("fetch", (event) => {
 
 async function networkFirst(req) {
   try {
-    const res = await fetch(req);
+    const res = await fetch(req, { cache: "no-cache" });
     if (res.ok && res.type === "basic") {
       const copy = res.clone();
       caches.open(VERSION).then((c) => c.put(req, copy)).catch(() => {});
@@ -64,6 +76,10 @@ async function networkFirst(req) {
   } catch (err) {
     const hit = await caches.match(req, { ignoreSearch: true });
     if (hit) return hit;
+    if (req.mode === "navigate") {
+      const shell = (await caches.match("index.html")) || (await caches.match("./"));
+      if (shell) return shell;
+    }
     throw err;
   }
 }

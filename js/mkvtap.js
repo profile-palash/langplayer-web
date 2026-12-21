@@ -12,8 +12,20 @@ import { cleanSubtitleText } from "./subtitles.js";
 
 const ID_EBML = 0x1a45dfa3;
 const ID_SEGMENT = 0x18538067;
+const ID_SEEKHEAD = 0x114d9b74;
+const ID_SEEK = 0x4dbb;
+const ID_SEEKID = 0x53ab;
+const ID_SEEKPOSITION = 0x53ac;
 const ID_INFO = 0x1549a966;
 const ID_TRACKS = 0x1654ae6b;
+const ID_CUES = 0x1c53bb6b;
+const ID_CUEPOINT = 0xbb;
+const ID_CUETIME = 0xb3;
+const ID_CUETRACKPOSITIONS = 0xb7;
+const ID_CUETRACK = 0xf7;
+const ID_CUECLUSTERPOSITION = 0xf1;
+const ID_CUERELATIVEPOSITION = 0xf0;
+const ID_CUEDURATION = 0xb2;
 const ID_CLUSTER = 0x1f43b675;
 const ID_TIMESTAMP = 0xe7;
 const ID_SIMPLEBLOCK = 0xa3;
@@ -24,7 +36,9 @@ const PRE_TIMESTAMP_IDS = new Set([0xa7, 0xab, 0x5854, 0xec, 0xbf]);
 
 const MAX_HEADER_ELEMENT = 4 * 1024 * 1024; // Info / Tracks larger than this are not real
 const MAX_SUB_BLOCK = 1024 * 1024;
+const MAX_CUES = 64 * 1024 * 1024;
 const MAX_CURSORS = 24;
+const SCAN_PARALLEL = 8;
 const NOTIFY_MS = 200;
 
 const TEXT_CODEC = /^S_(TEXT|ASS|SSA|KATE)/i;
@@ -115,6 +129,7 @@ export class MkvTap {
     this.nextCueId = 1;
     this._dirty = new Set();
     this._timer = null;
+    this._pendingInflates = new Set();
     this._decoder = new TextDecoder("utf-8");
   }
 
@@ -411,7 +426,7 @@ export class MkvTap {
     return null;
   }
 
-  _addBlockGroup(buf, start, end, clusterTc) {
+  _addBlockGroup(buf, start, end, clusterTc, absTicks = null, fallbackDur = 0) {
     let blockOff = -1;
     let blockLen = 0;
     let durTicks = 0;
@@ -423,11 +438,11 @@ export class MkvTap {
         durTicks = readUint(buf, c.body, c.size);
       }
     }
-    if (blockOff >= 0) this._addBlock(buf, blockOff, blockLen, clusterTc, durTicks);
+    if (blockOff >= 0) this._addBlock(buf, blockOff, blockLen, clusterTc, durTicks || fallbackDur, absTicks);
   }
 
-  _addBlock(buf, off, len, clusterTc, durTicks) {
-    if (clusterTc == null) return;
+  _addBlock(buf, off, len, clusterTc, durTicks, absTicks = null) {
+    if (clusterTc == null && absTicks == null) return;
     const tr = readVint(buf, off, false);
     const track = tr && this.textTracks.get(tr.val);
     if (!track || tr.len + 3 > len) return;
@@ -435,7 +450,8 @@ export class MkvTap {
     const tickMs = this.timecodeScale / 1e6;
     const relRaw = (buf[off + tr.len] << 8) | buf[off + tr.len + 1];
     const relTc = relRaw > 0x7fff ? relRaw - 0x10000 : relRaw;
-    const startMs = Math.max(0, (clusterTc + relTc) * tickMs);
+    const startTicks = absTicks != null ? absTicks : clusterTc + relTc;
+    const startMs = Math.max(0, startTicks * tickMs);
     const durMs = durTicks > 0 ? durTicks * tickMs : 0;
     let payload = buf.slice(off + tr.len + 3, off + len);
 
@@ -446,7 +462,11 @@ export class MkvTap {
       merged.set(payload, comp.settings.length);
       payload = merged;
     } else if (comp && comp.algo === 0) {
-      inflate(payload).then((raw) => this._addCue(track, startMs, durMs, raw)).catch(() => {});
+      const p = inflate(payload)
+        .then((raw) => this._addCue(track, startMs, durMs, raw))
+        .catch(() => {})
+        .finally(() => this._pendingInflates.delete(p));
+      this._pendingInflates.add(p);
       return;
     } else if (comp) {
       return; // bzlib / lzo1x: not supported
@@ -468,10 +488,285 @@ export class MkvTap {
     if (!this._timer) {
       this._timer = setTimeout(() => {
         this._timer = null;
-        const changed = Array.from(this._dirty);
-        this._dirty.clear();
-        this.onCues(changed);
+        this._flushNotify();
       }, NOTIFY_MS);
     }
+  }
+
+  _flushNotify() {
+    if (this._timer) {
+      clearTimeout(this._timer);
+      this._timer = null;
+    }
+    if (!this._dirty.size) return;
+    const changed = Array.from(this._dirty);
+    this._dirty.clear();
+    this.onCues(changed);
+  }
+
+  // ── Background scan through the Cues index (desktop MkvTap::scan parity) ──
+
+  async scan(byteSource, { allowWalk = false, signal } = {}) {
+    if (!byteSource || signal?.aborted) return "cancelled";
+    const totalSize = byteSource.totalSize || 0;
+    const readAt = async (pos, len) => {
+      if (signal?.aborted || len <= 0) return new Uint8Array(0);
+      const end = totalSize > 0 ? Math.min(totalSize, pos + len) : pos + len;
+      if (end <= pos) return new Uint8Array(0);
+      return byteSource.readRange(pos, end);
+    };
+    const readMany = async (ranges) => {
+      const out = new Array(ranges.length).fill(null);
+      let next = 0;
+      const worker = async () => {
+        while (next < ranges.length && !signal?.aborted) {
+          const i = next++;
+          const r = ranges[i];
+          try {
+            out[i] = await readAt(r.pos, r.len);
+          } catch {
+            out[i] = new Uint8Array(0);
+          }
+        }
+      };
+      const workers = [];
+      for (let i = 0; i < Math.min(SCAN_PARALLEL, ranges.length); i++) workers.push(worker());
+      await Promise.all(workers);
+      return out;
+    };
+
+    const head = await readAt(0, 64 * 1024);
+    if (signal?.aborted) return "cancelled";
+    if (head.length < 4) return "failed";
+    if (head[0] !== 0x1a || head[1] !== 0x45 || head[2] !== 0xdf || head[3] !== 0xa3) {
+      this.isMatroska = false;
+      return "not-matroska";
+    }
+    this.isMatroska = true;
+
+    const ebmlH = readHeader(head, 0);
+    if (!ebmlH || ebmlH.unknown) return "failed";
+    let pos = ebmlH.hdr + ebmlH.size;
+    const segH = readHeader(head, pos);
+    if (!segH || segH.id !== ID_SEGMENT) return "failed";
+    const segData = pos + segH.hdr;
+    const segEnd = segH.unknown || !totalSize ? (totalSize || Number.MAX_SAFE_INTEGER) : segData + segH.size;
+
+    const readElement = async (at, eh) => {
+      const total = eh.hdr + eh.size;
+      if (at + total <= head.length) return head.subarray(at, at + total);
+      return readAt(at, total);
+    };
+    const headerAt = async (at) => {
+      if (at + 12 <= head.length) return readHeader(head, at);
+      const hb = await readAt(at, 16);
+      return readHeader(hb, 0);
+    };
+    const parseTopLevel = async (at, eh) => {
+      if (eh.size > MAX_HEADER_ELEMENT) return;
+      const el = await readElement(at, eh);
+      if (el.length < eh.hdr + eh.size) return;
+      if (eh.id === ID_INFO) this._parseInfo(el, eh.hdr, el.length);
+      else if (eh.id === ID_TRACKS && !this.tracks) this._parseTracks(el, eh.hdr, el.length, at);
+    };
+
+    const seeks = new Map();
+    let cuesPos = -1;
+    let firstCluster = -1;
+    let haveInfo = false;
+    let haveTracks = false;
+
+    pos = segData;
+    for (let count = 0; count < 64 && pos < segEnd && !signal?.aborted; count++) {
+      const eh = await headerAt(pos);
+      if (!eh || eh.unknown) break;
+      if (eh.id === ID_CLUSTER) {
+        firstCluster = pos;
+        break;
+      }
+      if (eh.id === ID_SEEKHEAD && eh.size <= MAX_HEADER_ELEMENT) {
+        const el = await readElement(pos, eh);
+        for (const s of children(el, eh.hdr, el.length)) {
+          if (s.id !== ID_SEEK) continue;
+          let target = 0;
+          let where = -1;
+          for (const c of children(el, s.body, s.next)) {
+            if (c.id === ID_SEEKID) target = readUint(el, c.body, c.size);
+            else if (c.id === ID_SEEKPOSITION) where = readUint(el, c.body, c.size);
+          }
+          if (target && where >= 0 && !seeks.has(target)) seeks.set(target, segData + where);
+        }
+      } else if (eh.id === ID_INFO) {
+        await parseTopLevel(pos, eh);
+        haveInfo = true;
+      } else if (eh.id === ID_TRACKS) {
+        await parseTopLevel(pos, eh);
+        haveTracks = true;
+      } else if (eh.id === ID_CUES) {
+        cuesPos = pos;
+      }
+      pos += eh.hdr + eh.size;
+    }
+    if (signal?.aborted) return "cancelled";
+
+    for (const [id, at] of seeks) {
+      if ((id === ID_INFO && !haveInfo) || (id === ID_TRACKS && !haveTracks)) {
+        const eh = await headerAt(at);
+        if (eh && eh.id === id) await parseTopLevel(at, eh);
+      } else if (id === ID_CUES && cuesPos < 0) {
+        cuesPos = at;
+      } else if (id === ID_CLUSTER && firstCluster < 0) {
+        firstCluster = at;
+      }
+    }
+    if (signal?.aborted) return "cancelled";
+    if (!this.textTracks.size) return "no-text-tracks";
+
+    const entries = [];
+    if (cuesPos >= 0) {
+      const ch = await headerAt(cuesPos);
+      if (ch && ch.id === ID_CUES && !ch.unknown && ch.size <= MAX_CUES) {
+        const el = await readAt(cuesPos, ch.hdr + ch.size);
+        for (const cp of children(el, ch.hdr, el.length)) {
+          if (cp.id !== ID_CUEPOINT) continue;
+          let time = -1;
+          for (const c of children(el, cp.body, cp.next)) {
+            if (c.id === ID_CUETIME) {
+              time = readUint(el, c.body, c.size);
+            } else if (c.id === ID_CUETRACKPOSITIONS) {
+              let track = 0;
+              let cluster = -1;
+              let relative = -1;
+              let duration = 0;
+              for (const p of children(el, c.body, c.next)) {
+                if (p.id === ID_CUETRACK) track = readUint(el, p.body, p.size);
+                else if (p.id === ID_CUECLUSTERPOSITION) cluster = readUint(el, p.body, p.size);
+                else if (p.id === ID_CUERELATIVEPOSITION) relative = readUint(el, p.body, p.size);
+                else if (p.id === ID_CUEDURATION) duration = readUint(el, p.body, p.size);
+              }
+              if (time >= 0 && cluster >= 0 && this.textTracks.has(track)) {
+                entries.push({ time, duration, cluster, relative });
+              }
+            }
+          }
+        }
+      }
+    }
+    if (signal?.aborted) return "cancelled";
+
+    if (!entries.length) {
+      if (allowWalk && firstCluster >= 0 && totalSize > 0) {
+        return this._walkClusters(readAt, firstCluster, Math.min(totalSize, segEnd), signal);
+      }
+      return "no-index";
+    }
+
+    const clusterSet = new Set(entries.map((e) => segData + e.cluster));
+    const clusters = Array.from(clusterSet).sort((a, b) => a - b);
+    const headers = await readMany(clusters.map((c) => ({ pos: c, len: 16 })));
+    if (signal?.aborted) return "cancelled";
+
+    const clusterHeaders = new Map();
+    for (let i = 0; i < clusters.length; i++) {
+      const ch = headers[i]?.length ? readHeader(headers[i], 0) : null;
+      if (ch && ch.id === ID_CLUSTER) clusterHeaders.set(clusters[i], ch);
+    }
+
+    const blockRanges = [];
+    const blockEntries = [];
+    const walkWhole = new Set();
+    for (const e of entries) {
+      const c = segData + e.cluster;
+      const ch = clusterHeaders.get(c);
+      if (!ch) continue;
+      if (e.relative >= 0) {
+        blockRanges.push({ pos: c + ch.hdr + e.relative, len: 4096 });
+        blockEntries.push(e);
+      } else if (allowWalk) {
+        walkWhole.add(c);
+      }
+    }
+
+    const blocks = await readMany(blockRanges);
+    if (signal?.aborted) return "cancelled";
+
+    const retryRanges = [];
+    const retryIndex = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const blk = blocks[i];
+      if (!blk?.length) continue;
+      const bh = readHeader(blk, 0);
+      if (!bh || bh.unknown || bh.size > MAX_SUB_BLOCK) continue;
+      if (bh.hdr + bh.size > blk.length) {
+        retryRanges.push({ pos: blockRanges[i].pos, len: bh.hdr + bh.size });
+        retryIndex.push(i);
+      }
+    }
+    if (retryRanges.length) {
+      const again = await readMany(retryRanges);
+      if (signal?.aborted) return "cancelled";
+      for (let k = 0; k < retryIndex.length; k++) blocks[retryIndex[k]] = again[k];
+    }
+
+    for (let i = 0; i < blocks.length; i++) {
+      const blk = blocks[i];
+      if (!blk?.length) continue;
+      const bh = readHeader(blk, 0);
+      if (!bh || bh.hdr + bh.size > blk.length) continue;
+      const e = blockEntries[i];
+      const end = bh.hdr + bh.size;
+      if (bh.id === ID_SIMPLEBLOCK) this._addBlock(blk, bh.hdr, bh.size, null, e.duration, e.time);
+      else if (bh.id === ID_BLOCKGROUP) this._addBlockGroup(blk, bh.hdr, end, null, e.time, e.duration);
+    }
+
+    for (const c of walkWhole) {
+      if (signal?.aborted) return "cancelled";
+      const ch = clusterHeaders.get(c);
+      if (!ch || ch.unknown || ch.size > 64 * 1024 * 1024) continue;
+      await this._walkClusters(readAt, c, c + ch.hdr + ch.size, signal);
+    }
+    if (this._pendingInflates.size) await Promise.allSettled(this._pendingInflates);
+    this._flushNotify();
+    return signal?.aborted ? "cancelled" : "index-complete";
+  }
+
+  async _walkClusters(readAt, startPos, endPos, signal) {
+    let pos = startPos;
+    let clusterTc = null;
+    while (pos < endPos && !signal?.aborted) {
+      const hb = await readAt(pos, 32);
+      const h = hb.length ? readHeader(hb, 0) : null;
+      if (!h) break;
+      const body = pos + h.hdr;
+      if (h.id === ID_CLUSTER) {
+        clusterTc = null;
+        pos = body;
+        continue;
+      }
+      if (h.unknown) {
+        pos = body;
+        continue;
+      }
+      if (h.id === ID_TIMESTAMP && h.size >= 1 && h.size <= 8) {
+        clusterTc = readUint(hb, h.hdr, h.size);
+      } else if (h.id === ID_SIMPLEBLOCK && h.size <= MAX_SUB_BLOCK) {
+        const trk = readVint(hb, h.hdr, false);
+        if (trk && this.textTracks.has(trk.val)) {
+          const blk = await readAt(body, h.size);
+          if (blk.length === h.size) this._addBlock(blk, 0, blk.length, clusterTc, 0);
+        }
+      } else if (h.id === ID_BLOCKGROUP && h.size <= MAX_SUB_BLOCK) {
+        const first = readHeader(hb, h.hdr);
+        const trk = first && first.id === ID_BLOCK ? readVint(hb, h.hdr + first.hdr, false) : null;
+        if (trk && this.textTracks.has(trk.val)) {
+          const grp = await readAt(body, h.size);
+          if (grp.length === h.size) this._addBlockGroup(grp, 0, grp.length, clusterTc);
+        }
+      }
+      pos = body + h.size;
+    }
+    if (this._pendingInflates.size) await Promise.allSettled(this._pendingInflates);
+    this._flushNotify();
+    return signal?.aborted ? "cancelled" : "walk-complete";
   }
 }

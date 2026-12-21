@@ -3,8 +3,39 @@
 import { parseSubtitles, formatMs, tokenizeText } from "./subtitles.js";
 import { MediaByteSource, MkvStreamExtractor } from "./mkv.js";
 import { MkvTap } from "./mkvtap.js";
-import { translateText, lookupDictionary } from "./translate.js";
-import { ExtensionBridge, initServiceWorker, openStream, streamUrl, closeStream, probeRemote, guessType } from "./stream.js";
+import {
+  translateText,
+  translateBatch,
+  clearTranslationCache,
+  lookupDictionary,
+  explainWordInContext,
+  DEFAULT_CONTEXT_PROMPT,
+  speakWord
+} from "./translate.js";
+import {
+  ExtensionBridge,
+  initServiceWorker,
+  openStream,
+  streamUrl,
+  closeStream,
+  probeRemote,
+  guessType,
+  nameFromUrl
+} from "./stream.js";
+import { saveWord, getAllWords, importLibraryJson } from "./wordstore.js";
+import { createLearningController } from "./learning.js";
+import { suggestOpenSubtitlesQuery, searchOpenSubtitles, downloadOpenSubtitle } from "./opensubtitles.js";
+import {
+  getGoogleAuthState,
+  signInWithGoogle,
+  signOutGoogle,
+  ensureGoogleToken,
+  listDriveBackups,
+  uploadDriveBackup,
+  downloadDriveBackup,
+  loadBackupMeta,
+  isBackupDue
+} from "./google.js";
 
 // [code, name, ISO 639-2 codes used in MKV]
 const LANGUAGES = [
@@ -19,15 +50,26 @@ const SPEEDS = [0.5, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2];
 const SETTINGS_KEY = "lr_standalone_settings_v1";
 const PREFS_KEY = "langplayer_prefs_v1";
 const EXT_CUE_ID_BASE = 1e9;
+const TEXT_CUE_ID_BASE = 2e9;
+const MAX_RECENT_STORED = 10;
+const MAX_RECENT_SHOWN = 5;
+const CUE_LEAD_MS = 40;
+const SEEK_GUARD_MS = 250;
+const FRAME_STEP_SEC = 1 / 24;
+const LOOKAHEAD_CUES = 10;
 
 const $ = (id) => document.getElementById(id);
 const els = {
+  topbar: $("topbar"),
   homeBtn: $("homeBtn"),
+  mediaTitle: $("mediaTitle"),
   studyLangSelect: $("studyLangSelect"),
   nativeLangSelect: $("nativeLangSelect"),
   translateBtn: $("translateBtn"),
   layoutBtn: $("layoutBtn"),
   layoutLabel: $("layoutLabel"),
+  learningBtn: $("learningBtn"),
+  shortcutsBtn: $("shortcutsBtn"),
   settingsBtn: $("settingsBtn"),
 
   homeView: $("homeView"),
@@ -36,6 +78,9 @@ const els = {
   playUrlBtn: $("playUrlBtn"),
   localFileInput: $("localFileInput"),
   homeStatus: $("homeStatus"),
+  recentSection: $("recentSection"),
+  recentList: $("recentList"),
+  clearRecentBtn: $("clearRecentBtn"),
   bridgeBadge: $("bridgeBadge"),
   bridgeBadgeText: $("bridgeBadgeText"),
   swBadge: $("swBadge"),
@@ -48,19 +93,27 @@ const els = {
   spinner: $("spinner"),
   overlayOrig: $("overlayOrig"),
   overlayTrans: $("overlayTrans"),
+  controls: $("controls"),
   playPauseBtn: $("playPauseBtn"),
-  seekRange: $("seekRange"),
-  seekBuffered: $("seekBuffered"),
+  seekTrack: $("seekTrack"),
+  seekBufferedLayer: $("seekBufferedLayer"),
   seekPlayed: $("seekPlayed"),
+  seekThumb: $("seekThumb"),
+  seekHoverTip: $("seekHoverTip"),
+  seekRange: $("seekRange"),
   timeLabel: $("timeLabel"),
   subBtn: $("subBtn"),
   audioBtn: $("audioBtn"),
   speedBtn: $("speedBtn"),
   muteBtn: $("muteBtn"),
   volumeRange: $("volumeRange"),
+  volumeLabel: $("volumeLabel"),
   fullscreenBtn: $("fullscreenBtn"),
   trackMenu: $("trackMenu"),
   cueStrip: $("cueStrip"),
+  subPanel: $("subPanel"),
+  subTextArea: $("subTextArea"),
+  subScaleWrap: $("subScaleWrap"),
   panelOrig: $("panelOrig"),
   panelTrans: $("panelTrans"),
   prevSubBtn: $("prevSubBtn"),
@@ -73,11 +126,19 @@ const els = {
   transcriptList: $("transcriptList"),
   extSubInput: $("extSubInput"),
 
+  learningView: $("learningView"),
+
   dictPopup: $("dictPopup"),
   dictWord: $("dictWord"),
   dictPhonetic: $("dictPhonetic"),
+  dictSaveBtn: $("dictSaveBtn"),
+  dictSpeakBtn: $("dictSpeakBtn"),
+  dictCopyBtn: $("dictCopyBtn"),
+  dictWiktLink: $("dictWiktLink"),
   dictTranslation: $("dictTranslation"),
   dictDefs: $("dictDefs"),
+  dictContextSection: $("dictContextSection"),
+  dictContextBody: $("dictContextBody"),
   dictCloseBtn: $("dictCloseBtn"),
 
   settingsModal: $("settingsModal"),
@@ -85,42 +146,53 @@ const els = {
   translationProviderSelect: $("translationProviderSelect"),
   apiKeyGroup: $("apiKeyGroup"),
   apiKeyInput: $("apiKeyInput"),
+  openaiGroup: $("openaiGroup"),
+  openaiBaseUrlInput: $("openaiBaseUrlInput"),
+  openaiModelInput: $("openaiModelInput"),
+  contextProviderSelect: $("contextProviderSelect"),
+  contextPromptInput: $("contextPromptInput"),
+  resetContextPromptBtn: $("resetContextPromptBtn"),
+  subtitleScaleRange: $("subtitleScaleRange"),
+  subtitleScaleLabel: $("subtitleScaleLabel"),
+  autoPlayWordAudioCheck: $("autoPlayWordAudioCheck"),
   syncMinusBtn: $("syncMinusBtn"),
   syncPlusBtn: $("syncPlusBtn"),
+  syncResetBtn: $("syncResetBtn"),
   syncOffsetLabel: $("syncOffsetLabel"),
-  saveSettingsBtn: $("saveSettingsBtn")
+  retranslateBtn: $("retranslateBtn"),
+  openSubtitlesApiKeyInput: $("openSubtitlesApiKeyInput"),
+  googleAuthStatus: $("googleAuthStatus"),
+  googleClientIdInput: $("googleClientIdInput"),
+  googleSignInBtn: $("googleSignInBtn"),
+  googleSignOutBtn: $("googleSignOutBtn"),
+  googleAuthError: $("googleAuthError"),
+  backupScheduleSelect: $("backupScheduleSelect"),
+  backupSummaryLabel: $("backupSummaryLabel"),
+  backupNowBtn: $("backupNowBtn"),
+  refreshBackupsBtn: $("refreshBackupsBtn"),
+  backupStatusText: $("backupStatusText"),
+  backupArchivesList: $("backupArchivesList"),
+  saveSettingsBtn: $("saveSettingsBtn"),
+
+  openSubtitlesModal: $("openSubtitlesModal"),
+  closeOpenSubsBtn: $("closeOpenSubsBtn"),
+  openSubsForm: $("openSubsForm"),
+  openSubsQueryInput: $("openSubsQueryInput"),
+  openSubsLangSelect: $("openSubsLangSelect"),
+  openSubsSearchBtn: $("openSubsSearchBtn"),
+  openSubsStatus: $("openSubsStatus"),
+  openSubsResults: $("openSubsResults"),
+
+  signInModal: $("signInModal"),
+  closeSignInBtn: $("closeSignInBtn"),
+  signInPurposeText: $("signInPurposeText"),
+  signInModalError: $("signInModalError"),
+  cancelSignInBtn: $("cancelSignInBtn"),
+  confirmSignInBtn: $("confirmSignInBtn"),
+
+  shortcutsModal: $("shortcutsModal"),
+  closeShortcutsBtn: $("closeShortcutsBtn")
 };
-
-const prefs = loadJson(PREFS_KEY, { studyLang: "en", nativeLang: "bn", layout: "clean", volume: 1, lastUrl: "" });
-
-const state = {
-  settings: loadJson(SETTINGS_KEY, { provider: "gtx", apiKey: "" }),
-  translate: false,
-  swReady: false,
-  media: null, // { id, kind, mode, name, size, type, url, file, objectUrl, patches, src }
-  provider: null,
-  tracks: { audio: [], subtitles: [] },
-  audioIdx: 0,
-  subSel: null, // { kind: "mkv", number } | { kind: "ext", idx } | null = off
-  subPicked: false, // the user chose a subtitle explicitly
-  extSubs: [],
-  cues: [],
-  cueTransCache: new Map(),
-  activeCueIndex: -1,
-  activeCueId: -1,
-  renderedIds: [],
-  cueEls: new Map(),
-  autoPause: false,
-  lastPausedCueId: -1,
-  syncOffsetMs: 0,
-  subsVisible: true,
-  dragging: false
-};
-
-const bridge = new ExtensionBridge((online) => {
-  els.bridgeBadge.classList.toggle("is-ok", online);
-  els.bridgeBadgeText.textContent = online ? "Extension: connected" : "Extension: not detected";
-});
 
 function loadJson(key, fallback) {
   try {
@@ -129,8 +201,104 @@ function loadJson(key, fallback) {
     return { ...fallback };
   }
 }
-const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
 
+const DEFAULT_PREFS = {
+  studyLang: "en",
+  nativeLang: "bn",
+  layout: "clean",
+  volume: 100, // 0–130%
+  syncOffsetMs: 0,
+  autoPause: false,
+  translate: false,
+  subtitleScale: 1,
+  autoPlayWordAudio: false,
+  recent: []
+};
+
+const rawPrefs = loadJson(PREFS_KEY, DEFAULT_PREFS);
+// Migrate old 0–1 volume scale if encountered
+if (typeof rawPrefs.volume === "number" && rawPrefs.volume > 0 && rawPrefs.volume <= 1) {
+  rawPrefs.volume = Math.round(rawPrefs.volume * 100);
+}
+if (!Array.isArray(rawPrefs.recent)) rawPrefs.recent = [];
+const prefs = rawPrefs;
+
+const DEFAULT_SETTINGS = {
+  provider: "gtx",
+  apiKey: "",
+  openaiBaseUrl: "https://api.openai.com/v1",
+  openaiModel: "gpt-4o-mini",
+  contextProvider: "off",
+  contextPrompt: DEFAULT_CONTEXT_PROMPT,
+  openSubtitlesApiKey: "",
+  googleClientId: "",
+  backupSchedule: "off"
+};
+
+const state = {
+  settings: loadJson(SETTINGS_KEY, DEFAULT_SETTINGS),
+  translate: Boolean(prefs.translate),
+  swReady: false,
+  media: null, // { id, kind, mode, name, size, type, url, file, objectUrl, patches, src }
+  provider: null,
+  tracks: { audio: [], subtitles: [] },
+  audioIdx: 0,
+  subSel: null, // { kind: "mkv", number } | { kind: "ext", idx } | { kind: "text", idx } | null
+  subPicked: false,
+  extSubs: [],
+  textTracks: [], // native HTMLVideoElement TextTrack[] fallback
+  liveTextCues: [],
+  cues: [],
+  cueTransCache: new Map(),
+  translatingIds: new Set(),
+  transAbort: null,
+  activeCueIndex: -1,
+  activeCueId: -1,
+  renderedIds: [],
+  cueEls: new Map(),
+  autoPause: Boolean(prefs.autoPause),
+  lastPausedCueId: -1,
+  syncOffsetMs: Number(prefs.syncOffsetMs) || 0,
+  subsVisible: true,
+  dragging: false,
+  seekGuardUntil: 0,
+  dict: { word: "", phonetic: "", audioUrl: "", translation: "", defs: "", contextDef: "", cueIndex: -1, cues: [], saved: false, abort: null, seq: 0 },
+  learningOpen: false,
+  wasPlayingBeforeLearning: false
+};
+
+const savePrefs = () => {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+const saveSettings = () => {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+const bridge = new ExtensionBridge((online) => {
+  els.bridgeBadge.classList.toggle("is-ok", online);
+  els.bridgeBadgeText.textContent = online ? "Extension: connected" : "Extension: not detected";
+});
+
+// Learning controller
+const learningCtrl = createLearningController({
+  container: els.learningView,
+  onClose: () => closeLearning(),
+  onShowWord: (word) => {
+    const rect = { left: window.innerWidth / 2 - 190, top: 120, bottom: 140, width: 0, height: 20 };
+    showDictionary(word, rect, -1, { fromLearning: true });
+  }
+});
+
+// ── Utilities ───────────────────────────────────────────────────────────────
 function setStatus(el, text, kind = "") {
   el.hidden = !text;
   el.textContent = text || "";
@@ -147,22 +315,195 @@ function osd(text) {
 
 const nowMs = () => (els.video.currentTime || 0) * 1000;
 
+function focusPlayer() {
+  if (!els.playerView.hidden) {
+    els.playerView.setAttribute("tabindex", "-1");
+    els.playerView.focus({ preventScroll: true });
+  }
+}
+
+function blurActiveControl() {
+  const active = document.activeElement;
+  if (active && ["BUTTON", "SELECT"].includes(active.tagName)) active.blur();
+}
+
+function updateTopbarState() {
+  const watching = Boolean(state.media) && !els.playerView.hidden && !state.learningOpen;
+  els.topbar.classList.toggle("is-watching", watching);
+  if (state.media && watching) {
+    els.mediaTitle.textContent = state.media.name || "";
+    els.mediaTitle.hidden = false;
+  } else {
+    els.mediaTitle.hidden = true;
+  }
+  els.learningBtn.classList.toggle("is-active", state.learningOpen);
+}
+
+// ── Volume boost (Web Audio GainNode up to 130% with graceful CORS fallback) ─
+let audioCtx = null;
+let gainNode = null;
+let audioGraphFailed = false;
+let audioSourceConnected = false;
+
+function ensureGainNode() {
+  if (audioGraphFailed || audioSourceConnected) return gainNode;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    audioGraphFailed = true;
+    return null;
+  }
+  try {
+    audioCtx = new AudioCtx();
+    const src = audioCtx.createMediaElementSource(els.video);
+    gainNode = audioCtx.createGain();
+    src.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
+    audioSourceConnected = true;
+    return gainNode;
+  } catch {
+    audioGraphFailed = true;
+    return null;
+  }
+}
+
+function applyVolume(pct, showOsd = false) {
+  const clamped = Math.max(0, Math.min(130, Math.round(pct)));
+  prefs.volume = clamped;
+  savePrefs();
+  els.volumeRange.value = String(clamped);
+  els.volumeLabel.textContent = `${clamped}%`;
+  els.volumeLabel.classList.toggle("is-boost", clamped > 100);
+
+  if (clamped <= 100) {
+    els.video.volume = clamped / 100;
+    if (gainNode) gainNode.gain.value = 1;
+  } else {
+    els.video.volume = 1;
+    const g = ensureGainNode();
+    if (g) {
+      if (audioCtx?.state === "suspended") audioCtx.resume().catch(() => {});
+      g.gain.value = clamped / 100;
+    } else if (showOsd) {
+      osd("Volume 100% (boost blocked by CORS)");
+      return;
+    }
+  }
+  els.muteBtn.textContent = els.video.muted || clamped === 0 ? "🔇" : "🔈";
+  if (showOsd) osd(`Volume ${clamped}%`);
+}
+
+// ── Recent list ─────────────────────────────────────────────────────────────
+function basenameOf(nameOrUrl) {
+  const raw = String(nameOrUrl || "").trim();
+  if (!raw) return "video";
+  try {
+    const u = new URL(raw);
+    const seg = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || u.hostname);
+    return seg || raw;
+  } catch {
+    return raw.split(/[\\/]/).pop() || raw;
+  }
+}
+
+function addRecent({ label, url = "", type = "url" }) {
+  const cleanLabel = basenameOf(label || url);
+  const next = prefs.recent.filter((item) => {
+    if (url && item.url) return item.url !== url;
+    return item.label !== cleanLabel || item.type !== type;
+  });
+  next.unshift({ label: cleanLabel, url: url || "", type, addedAt: new Date().toISOString() });
+  prefs.recent = next.slice(0, MAX_RECENT_STORED);
+  savePrefs();
+  renderRecentList();
+}
+
+function renderRecentList() {
+  const shown = prefs.recent.slice(0, MAX_RECENT_SHOWN);
+  els.recentSection.hidden = shown.length === 0;
+  els.recentList.innerHTML = "";
+  for (const item of shown) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "recent-item";
+    const isUrl = item.type === "url" && Boolean(item.url);
+    btn.disabled = !isUrl;
+    btn.title = isUrl ? item.url : `${item.label} (local file — re-open from disk)`;
+
+    const lbl = document.createElement("span");
+    lbl.className = "recent-label";
+    lbl.textContent = basenameOf(item.label || item.url);
+    const tag = document.createElement("span");
+    tag.className = "recent-tag";
+    tag.textContent = isUrl ? "URL" : "LOCAL";
+    btn.append(lbl, tag);
+    if (isUrl) {
+      btn.addEventListener("click", () => openUrl(item.url));
+    }
+    els.recentList.appendChild(btn);
+  }
+}
+
+// ── Subtitle scale ──────────────────────────────────────────────────────────
+function applySubtitleScale(scale) {
+  const val = Math.max(0.7, Math.min(1.8, Number(scale) || 1));
+  prefs.subtitleScale = val;
+  document.documentElement.style.setProperty("--sub-scale", String(val));
+  els.subtitleScaleRange.value = String(val);
+  els.subtitleScaleLabel.textContent = `${Math.round(val * 100)}%`;
+  fitSubtitlePanel();
+}
+
+function fitSubtitlePanel() {
+  const area = els.subTextArea;
+  const wrap = els.subScaleWrap;
+  if (!area || !wrap || els.playerView.hidden) return;
+  wrap.style.transform = "scale(1)";
+  const avail = area.clientHeight - 4;
+  const natural = wrap.scrollHeight;
+  if (avail > 0 && natural > avail) {
+    const ratio = Math.max(0.45, avail / natural);
+    wrap.style.transform = `scale(${ratio.toFixed(3)})`;
+  }
+}
+
 // ── Cue providers ───────────────────────────────────────────────────────────
-// Tap: subtitles demuxed from the bytes the video element itself loads (service-worker modes).
+function scanResultText(r) {
+  if (r === "index-complete" || r === "walk-complete") return "full transcript";
+  if (r === "no-index") return "transcript fills in as the video buffers";
+  if (r === "failed") return "subtitle index unavailable";
+  return "";
+}
+
 class TapProvider {
-  constructor(onTracks, onCues) {
+  constructor(onTracks, onCues, byteSource = null, allowWalk = false, onScanStatus = null) {
     this.tap = new MkvTap({ onTracks, onCues });
     this.canSwitchAudio = true;
+    this.scanStatus = "";
+    this._abort = new AbortController();
+    if (byteSource && typeof this.tap.scan === "function") {
+      this.scanStatus = "reading the subtitle index…";
+      onScanStatus?.(this.scanStatus);
+      this.tap.scan(byteSource, { allowWalk, signal: this._abort.signal })
+        .then((res) => {
+          if (this._abort.signal.aborted) return;
+          this.scanStatus = scanResultText(res);
+          onScanStatus?.(this.scanStatus);
+        })
+        .catch(() => {
+          if (this._abort.signal.aborted) return;
+          this.scanStatus = "subtitle index unavailable";
+          onScanStatus?.(this.scanStatus);
+        });
+    }
   }
   feed(offset, bytes) { this.tap.feed(offset, bytes); }
   getCues(n) { return this.tap.getCues(n); }
   select() {}
   onTime() {}
   onSeek() {}
-  destroy() {}
+  destroy() { this._abort.abort(); }
 }
 
-// Fallback when no service worker is available: a separate reader scans the file around the playhead.
 class ScannerProvider {
   constructor(byteSource, onTracks, onCues) {
     this.ex = new MkvStreamExtractor(byteSource);
@@ -201,14 +542,14 @@ class ScannerProvider {
 // ── Opening media ───────────────────────────────────────────────────────────
 async function openFile(file) {
   if (!file) return;
+  addRecent({ label: file.name, url: "", type: "local" });
   await startMedia({ kind: "local", name: file.name, size: file.size, type: guessType(file.name, file.type), file });
 }
 
 async function openUrl(raw) {
   const url = (raw || "").trim();
   if (!url) return;
-  prefs.lastUrl = url;
-  savePrefs();
+  els.videoUrlInput.value = "";
   els.playUrlBtn.disabled = true;
   setStatus(els.homeStatus, "Connecting…");
   try {
@@ -220,6 +561,7 @@ async function openUrl(raw) {
         : "This server doesn't let web pages read the file (no CORS). The video may still play, but embedded subtitles and audio switching need the companion extension.";
     }
     setStatus(els.homeStatus, note, note ? "warn" : "");
+    addRecent({ label: p.name || nameFromUrl(url), url, type: "url" });
     await startMedia({ kind: "remote", ...p });
   } catch (err) {
     setStatus(els.homeStatus, err.message || String(err), "err");
@@ -234,13 +576,18 @@ function newId() {
 
 async function startMedia(m) {
   stopMedia();
+  if (state.learningOpen) closeLearning(false);
   const media = { id: newId(), patches: [], ...m };
   state.media = media;
   const isMkv = /matroska|webm/.test(media.type);
 
   if (state.swReady && (media.kind === "local" || media.mode === "net" || media.mode === "relay")) {
     if (media.kind === "local") media.mode = "local";
-    const provider = new TapProvider(onTracks, onCuesChanged);
+    let byteSource = null;
+    if (isMkv && media.kind === "local") byteSource = new MediaByteSource({ type: "file", file: media.file, totalSize: media.size });
+    else if (isMkv && media.mode === "net" && media.size) byteSource = new MediaByteSource({ type: "fetch", url: media.url, totalSize: media.size });
+    else if (isMkv && media.mode === "relay" && bridge.available && media.size) byteSource = new MediaByteSource({ type: "bridge", bridge, url: media.url, totalSize: media.size });
+    const provider = new TapProvider(onTracks, onCuesChanged, byteSource, media.kind === "local", () => updateSubStatus());
     state.provider = provider;
     media.src = openStream({ ...media, onBytes: (o, b) => provider.feed(o, b) });
   } else {
@@ -259,9 +606,13 @@ async function startMedia(m) {
   els.video.play().catch(() => {});
   updateTrackButtons();
   updateSubStatus();
+  updateTopbarState();
 }
 
 function stopMedia() {
+  state.transAbort?.abort();
+  state.transAbort = null;
+  detachNativeTextTracks();
   const v = els.video;
   v.pause();
   v.removeAttribute("src");
@@ -273,28 +624,158 @@ function stopMedia() {
   state.provider?.destroy();
   Object.assign(state, {
     media: null, provider: null, tracks: { audio: [], subtitles: [] }, audioIdx: 0,
-    subSel: null, subPicked: false, extSubs: [], cues: [], activeCueIndex: -1, activeCueId: -1, lastPausedCueId: -1
+    subSel: null, subPicked: false, extSubs: [], textTracks: [], liveTextCues: [],
+    cues: [], activeCueIndex: -1, activeCueId: -1, lastPausedCueId: -1
   });
   state.cueTransCache.clear();
+  state.translatingIds.clear();
   resetTranscript();
   renderActiveCue();
   els.cueStrip.innerHTML = "";
+  els.seekBufferedLayer.innerHTML = "";
   els.subStatus.textContent = "";
+  els.cacheLabel.textContent = "";
   document.title = "LangPlayer";
+  updateTopbarState();
 }
 
 function showPlayer() {
   els.homeView.hidden = true;
+  els.learningView.hidden = true;
   els.playerView.hidden = false;
+  state.learningOpen = false;
   if (history.state?.view !== "player") history.pushState({ view: "player" }, "");
+  updateTopbarState();
+  focusPlayer();
+  requestAnimationFrame(fitSubtitlePanel);
 }
 
 function showHome() {
   stopMedia();
+  if (state.learningOpen) {
+    learningCtrl.close();
+    state.learningOpen = false;
+  }
   els.playerView.hidden = true;
+  els.learningView.hidden = true;
   els.homeView.hidden = false;
   els.trackMenu.hidden = true;
+  els.dictPopup.hidden = true;
   if (document.fullscreenElement) document.exitFullscreen?.();
+  updateTopbarState();
+}
+
+function openLearning(tab) {
+  if (state.learningOpen) {
+    closeLearning();
+    return;
+  }
+  state.wasPlayingBeforeLearning = !els.video.paused && Boolean(state.media);
+  if (state.wasPlayingBeforeLearning) els.video.pause();
+  state.learningOpen = true;
+  els.homeView.hidden = true;
+  els.playerView.hidden = true;
+  els.learningView.hidden = false;
+  els.dictPopup.hidden = true;
+  els.trackMenu.hidden = true;
+  learningCtrl.open(tab);
+  updateTopbarState();
+}
+
+function closeLearning(restoreFocus = true) {
+  state.learningOpen = false;
+  els.learningView.hidden = true;
+  if (state.media) {
+    els.playerView.hidden = false;
+    if (restoreFocus) focusPlayer();
+    requestAnimationFrame(fitSubtitlePanel);
+  } else {
+    els.homeView.hidden = false;
+  }
+  updateTopbarState();
+}
+
+// ── Native HTML5 TextTrack fallback (MP4 / non-MKV embedded text subs) ─────
+const textTrackHandlers = new Map();
+
+function detachNativeTextTracks() {
+  for (const [track, handler] of textTrackHandlers) {
+    try {
+      track.removeEventListener("cuechange", handler);
+      track.mode = "disabled";
+    } catch {
+      // Ignore
+    }
+  }
+  textTrackHandlers.clear();
+}
+
+function scanNativeTextTracks() {
+  const list = els.video.textTracks;
+  if (!list || !list.length) return;
+  const discovered = [];
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    if (t.kind === "subtitles" || t.kind === "captions") {
+      discovered.push(t);
+    }
+  }
+  state.textTracks = discovered;
+  if (!state.subPicked && !state.subSel && !state.tracks.subtitles.some((t) => t.isText) && discovered.length > 0) {
+    selectSub({ kind: "text", idx: 0 }, false);
+  }
+  updateTrackButtons();
+  updateSubStatus();
+}
+
+function activateNativeTextTrack(idx) {
+  detachNativeTextTracks();
+  const track = state.textTracks[idx];
+  if (!track) return;
+  track.mode = "hidden";
+  const handler = () => {
+    if (state.subSel?.kind !== "text" || state.subSel.idx !== idx) return;
+    syncLiveTextTrackCues(track);
+  };
+  track.addEventListener("cuechange", handler);
+  textTrackHandlers.set(track, handler);
+  syncLiveTextTrackCues(track);
+}
+
+function syncLiveTextTrackCues(track) {
+  const all = track.cues;
+  if (!all || !all.length) {
+    // Fallback to activeCues if full cue list isn't exposed
+    const active = track.activeCues;
+    if (active && active.length) {
+      const cues = [];
+      for (let i = 0; i < active.length; i++) {
+        cues.push({
+          id: TEXT_CUE_ID_BASE + i,
+          startMs: Math.round(active[i].startTime * 1000),
+          endMs: Math.round(active[i].endTime * 1000),
+          text: String(active[i].text || "").trim()
+        });
+      }
+      state.liveTextCues = cues;
+      refreshCues();
+    }
+    return;
+  }
+  const cues = [];
+  for (let i = 0; i < all.length; i++) {
+    const c = all[i];
+    const txt = String(c.text || "").trim();
+    if (!txt) continue;
+    cues.push({
+      id: TEXT_CUE_ID_BASE + i,
+      startMs: Math.round(c.startTime * 1000),
+      endMs: Math.round(c.endTime * 1000),
+      text: txt
+    });
+  }
+  state.liveTextCues = cues;
+  refreshCues();
 }
 
 // ── Tracks ──────────────────────────────────────────────────────────────────
@@ -335,6 +816,7 @@ function onCuesChanged(numbers) {
 function subOptions() {
   const opts = [null];
   for (const t of state.tracks.subtitles) if (t.isText) opts.push({ kind: "mkv", number: t.number });
+  state.textTracks.forEach((_, idx) => opts.push({ kind: "text", idx }));
   state.extSubs.forEach((_, idx) => opts.push({ kind: "ext", idx }));
   return opts;
 }
@@ -344,6 +826,10 @@ const sameSel = (a, b) => (!a && !b) || Boolean(a && b && a.kind === b.kind && a
 function subSelLabel(sel) {
   if (!sel) return "Off";
   if (sel.kind === "ext") return state.extSubs[sel.idx]?.name || "External";
+  if (sel.kind === "text") {
+    const t = state.textTracks[sel.idx];
+    return t ? (t.label || langInfo(t.language)?.[1] || `Embedded ${sel.idx + 1}`) : `Embedded ${sel.idx + 1}`;
+  }
   const i = state.tracks.subtitles.findIndex((t) => t.number === sel.number);
   return i >= 0 ? trackLabel(state.tracks.subtitles[i], i) : `Track ${sel.number}`;
 }
@@ -351,9 +837,16 @@ function subSelLabel(sel) {
 function selectSub(sel, showOsd = true) {
   state.subSel = sel;
   state.cueTransCache.clear();
+  state.translatingIds.clear();
   state.activeCueId = -1;
+  detachNativeTextTracks();
   resetTranscript();
-  state.provider?.select(sel?.kind === "mkv" ? sel.number : null, nowMs());
+  if (sel?.kind === "text") {
+    activateNativeTextTrack(sel.idx);
+  } else {
+    state.liveTextCues = [];
+    state.provider?.select(sel?.kind === "mkv" ? sel.number : null, nowMs());
+  }
   refreshCues();
   updateTrackButtons();
   if (showOsd) osd(`Subtitles: ${subSelLabel(sel)}`);
@@ -382,7 +875,6 @@ function selectAudio(idx) {
   const t = els.video.currentTime;
   const wasPaused = els.video.paused;
   state.audioIdx = idx;
-  // Browsers play only the first audio track, so the stream hides the other tracks from the decoder.
   m.patches = audio.filter((_, i) => i !== idx).map((a) => a.typeOffset);
   els.video.src = streamUrl(m);
   els.video.addEventListener("loadedmetadata", () => {
@@ -411,15 +903,25 @@ function updateTrackButtons() {
 function updateSubStatus() {
   if (!state.media) return;
   let text;
-  if (state.subSel) text = `${subSelLabel(state.subSel)} • ${state.cues.length} cues`;
-  else if (!state.tracks.subtitles.length && !state.extSubs.length) text = state.provider ? "No subtitles found yet — you can load a file from the 💬 menu" : "Load subtitles from the 💬 menu";
-  else if (!state.tracks.subtitles.some((t) => t.isText) && !state.extSubs.length) text = "Only image subtitles (PGS/VobSub) in this file — load a text subtitle from the 💬 menu";
-  else text = "Subtitles off";
+  if (state.subSel) {
+    const scanNote = state.provider?.scanStatus ? ` • ${state.provider.scanStatus}` : "";
+    text = `${subSelLabel(state.subSel)} • ${state.cues.length} cues${scanNote}`;
+  } else if (!state.tracks.subtitles.length && !state.textTracks.length && !state.extSubs.length) {
+    if (state.media.corsBlocked && !bridge.available) {
+      text = "Embedded subtitles & audio tracks blocked by CORS — install the companion extension or drop an .srt/.vtt/.ass file";
+    } else {
+      text = state.provider ? "No subtitles found yet — drop an .srt/.vtt/.ass file or open 💬" : "Load subtitles from the 💬 menu or drop a file";
+    }
+  } else if (!state.tracks.subtitles.some((t) => t.isText) && !state.textTracks.length && !state.extSubs.length) {
+    text = "Only image subtitles (PGS/VobSub) in this file — load a text subtitle from 💬";
+  } else {
+    text = "Subtitles off";
+  }
   els.subStatus.textContent = text;
   els.cueCounterBadge.textContent = `${state.cues.length} cues`;
 }
 
-// ── Track menu ──────────────────────────────────────────────────────────────
+// ── Track & Speed menus ─────────────────────────────────────────────────────
 function openMenu(kind) {
   const menu = els.trackMenu;
   if (!menu.hidden && menu.dataset.kind === kind) {
@@ -430,6 +932,7 @@ function openMenu(kind) {
   menu.innerHTML = "";
   const add = (label, onClick, { active = false, disabled = false } = {}) => {
     const b = document.createElement("button");
+    b.type = "button";
     b.className = "menu-item" + (active ? " is-active" : "");
     b.textContent = label;
     b.disabled = disabled;
@@ -437,6 +940,7 @@ function openMenu(kind) {
       e.stopPropagation();
       menu.hidden = true;
       onClick();
+      blurActiveControl();
     });
     menu.appendChild(b);
   };
@@ -455,31 +959,63 @@ function openMenu(kind) {
       add(trackLabel(t, i) + (t.isText ? "" : " — image, can't show"), () => { state.subPicked = true; selectSub(sel); },
         { active: sameSel(sel, state.subSel), disabled: !t.isText });
     });
+    state.textTracks.forEach((t, idx) => {
+      const sel = { kind: "text", idx };
+      add(`Embedded: ${t.label || langInfo(t.language)?.[1] || `Track ${idx + 1}`}`, () => { state.subPicked = true; selectSub(sel); },
+        { active: sameSel(sel, state.subSel) });
+    });
     state.extSubs.forEach((s, idx) => {
       const sel = { kind: "ext", idx };
       add(`File: ${s.name}`, () => { state.subPicked = true; selectSub(sel); }, { active: sameSel(sel, state.subSel) });
     });
     add("➕ Load subtitle file…", () => els.extSubInput.click());
-    if (!state.provider && state.media) block("menu-note", "Embedded subtitles can't be read for this source.");
-  } else {
+    add("🌐 Search OpenSubtitles…", () => openOpenSubtitlesModal());
+    if (!state.provider && !state.textTracks.length && state.media) {
+      block("menu-note", state.media.corsBlocked && !bridge.available
+        ? "Blocked by server CORS. Install the LangPlayer companion extension (in extension/) or load an external subtitle file."
+        : "Embedded subtitles can't be read for this source.");
+    }
+  } else if (kind === "audio") {
     block("menu-title", "Audio");
-    if (!state.tracks.audio.length) block("menu-note", state.provider ? "No audio track list yet." : "The track list can't be read for this source.");
+    if (!state.tracks.audio.length) {
+      block("menu-note", state.provider
+        ? "No audio track list yet."
+        : state.media?.corsBlocked && !bridge.available
+          ? "Blocked by server CORS. Install the LangPlayer companion extension (in extension/) to read and switch audio tracks."
+          : "The track list can't be read for this source.");
+    }
     state.tracks.audio.forEach((t, i) => add(trackLabel(t, i), () => selectAudio(i), { active: i === state.audioIdx }));
     if (state.tracks.audio.length > 1 && !canSwitchAudio()) block("menu-note", "Switching needs the stream engine (service worker).");
+  } else if (kind === "speed") {
+    block("menu-title", "Speed");
+    for (const rate of SPEEDS) {
+      add(`${rate}×${rate === 1 ? " (normal)" : ""}`, () => setSpeed(rate), { active: Math.abs(els.video.playbackRate - rate) < 0.01 });
+    }
   }
   menu.hidden = false;
   showControls();
 }
 
+function addExternalSubtitleText(name, text) {
+  const idx = state.extSubs.length;
+  const base = EXT_CUE_ID_BASE + idx * 1e6;
+  const cues = parseSubtitles(text, name).map((c, i) => ({ ...c, id: base + i }));
+  if (!cues.length) {
+    throw new Error("No subtitles found in that file.");
+  }
+  state.extSubs.push({ name, cues });
+  state.subPicked = true;
+  selectSub({ kind: "ext", idx });
+}
+
 async function loadExternalSub(file) {
   if (!file) return;
   const text = await file.text();
-  const idx = state.extSubs.length;
-  const base = EXT_CUE_ID_BASE + idx * 1e6;
-  const cues = parseSubtitles(text, file.name).map((c, i) => ({ ...c, id: base + i }));
-  state.extSubs.push({ name: file.name, cues });
-  state.subPicked = true;
-  selectSub({ kind: "ext", idx });
+  try {
+    addExternalSubtitleText(file.name, text);
+  } catch (err) {
+    osd(err.message || "Failed to load subtitle file");
+  }
 }
 
 // ── Cues & rendering ────────────────────────────────────────────────────────
@@ -487,6 +1023,7 @@ function currentCues() {
   const sel = state.subSel;
   if (!sel) return [];
   if (sel.kind === "ext") return state.extSubs[sel.idx]?.cues || [];
+  if (sel.kind === "text") return state.liveTextCues;
   return state.provider ? state.provider.getCues(sel.number) : [];
 }
 
@@ -507,7 +1044,7 @@ function pruneTranslationCache() {
 }
 
 function findCueIndexAtTime(timeMs) {
-  const t = timeMs - state.syncOffsetMs;
+  const t = timeMs + CUE_LEAD_MS - state.syncOffsetMs;
   const cues = state.cues;
   let lo = 0;
   let hi = cues.length - 1;
@@ -521,7 +1058,6 @@ function findCueIndexAtTime(timeMs) {
       hi = mid - 1;
     }
   }
-  // newest cue still on screen (with overlapping cues, prefer the latest one)
   for (let i = found; i >= 0 && i > found - 4; i--) if (t <= cues[i].endMs) return i;
   return -1;
 }
@@ -552,9 +1088,87 @@ function setSubText(orig, trans) {
   }
   els.overlayTrans.textContent = trans;
   els.panelTrans.textContent = trans;
+  fitSubtitlePanel();
 }
 
-async function renderActiveCue(forceTranslate = false) {
+function applyTranslationToDom(cueId, tr) {
+  if (state.activeCueId === cueId && state.translate) {
+    els.overlayTrans.textContent = tr;
+    els.panelTrans.textContent = tr;
+    fitSubtitlePanel();
+  }
+  const item = state.cueEls.get(cueId);
+  if (item && tr) {
+    let trEl = item.querySelector(".cue-trans");
+    if (!trEl) {
+      trEl = document.createElement("div");
+      trEl.className = "cue-trans";
+      item.appendChild(trEl);
+    }
+    trEl.textContent = tr;
+  }
+}
+
+async function translateLookahead(startIdx, force = false) {
+  if (!state.translate || startIdx < 0 || !state.cues.length) return;
+  const targets = [];
+  for (let i = startIdx; i < Math.min(state.cues.length, startIdx + LOOKAHEAD_CUES); i++) {
+    const c = state.cues[i];
+    if (!c || !c.text) continue;
+    if (!force && (state.cueTransCache.has(c.id) || state.translatingIds.has(c.id))) continue;
+    targets.push(c);
+  }
+  if (!targets.length) return;
+
+  for (const c of targets) state.translatingIds.add(c.id);
+  const controller = state.transAbort || new AbortController();
+  state.transAbort = controller;
+
+  try {
+    let results = null;
+    if (typeof translateBatch === "function") {
+      try {
+        results = await translateBatch(
+          targets.map((c) => c.text),
+          prefs.studyLang,
+          prefs.nativeLang,
+          state.settings,
+          controller.signal
+        );
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        results = null;
+      }
+    }
+
+    if (Array.isArray(results) && results.length === targets.length) {
+      targets.forEach((c, idx) => {
+        const tr = results[idx] || "";
+        if (tr) state.cueTransCache.set(c.id, tr);
+        applyTranslationToDom(c.id, tr);
+      });
+    } else {
+      // Safe fallback to single translateText for active cue
+      const first = targets[0];
+      const tr = await translateText(first.text, prefs.studyLang, prefs.nativeLang, state.settings, controller.signal);
+      if (tr) state.cueTransCache.set(first.id, tr);
+      applyTranslationToDom(first.id, tr);
+    }
+  } catch (err) {
+    if (err?.name !== "AbortError") {
+      const first = targets[0];
+      if (first && state.activeCueId === first.id) {
+        els.overlayTrans.textContent = "";
+        els.panelTrans.textContent = "";
+        fitSubtitlePanel();
+      }
+    }
+  } finally {
+    for (const c of targets) state.translatingIds.delete(c.id);
+  }
+}
+
+function renderActiveCue(forceTranslate = false) {
   const cue = state.cues[state.activeCueIndex];
   if (!cue) {
     setSubText("", "");
@@ -566,30 +1180,7 @@ async function renderActiveCue(forceTranslate = false) {
   }
   const cached = !forceTranslate && state.cueTransCache.get(cue.id);
   setSubText(cue.text, cached || "…");
-  if (cached) return;
-  try {
-    const tr = await translateText(cue.text, prefs.studyLang, prefs.nativeLang, state.settings);
-    state.cueTransCache.set(cue.id, tr);
-    if (state.activeCueId === cue.id && state.translate) {
-      els.overlayTrans.textContent = tr;
-      els.panelTrans.textContent = tr;
-    }
-    const item = state.cueEls.get(cue.id);
-    if (item && tr) {
-      let trEl = item.querySelector(".cue-trans");
-      if (!trEl) {
-        trEl = document.createElement("div");
-        trEl.className = "cue-trans";
-        item.appendChild(trEl);
-      }
-      trEl.textContent = tr;
-    }
-  } catch {
-    if (state.activeCueId === cue.id) {
-      els.overlayTrans.textContent = "";
-      els.panelTrans.textContent = "";
-    }
-  }
+  translateLookahead(state.activeCueIndex, forceTranslate);
 }
 
 function syncActiveCue() {
@@ -607,6 +1198,9 @@ function updateActiveCue(newIdx) {
     state.activeCueIndex = newIdx;
     return;
   }
+  const inSeekGuard = performance.now() < state.seekGuardUntil;
+  if (inSeekGuard) return;
+
   if (state.autoPause && state.activeCueIndex >= 0 && !els.video.paused) {
     const prev = state.cues[state.activeCueIndex];
     if (prev && state.lastPausedCueId !== prev.id) {
@@ -620,7 +1214,64 @@ function updateActiveCue(newIdx) {
   renderActiveCue(false);
 }
 
-// Transcript: patched incrementally (cues arrive as the video buffers), keeping scroll position.
+// ── Hover-pause on active subtitle words (desktop HoverPause.qml parity) ────
+const hoverPause = {
+  inside: false,
+  hoverPaused: false,
+  hold: false,
+  ownChange: false,
+  ownTarget: false,
+  enterTimer: null,
+  leaveTimer: null,
+
+  setInside(on) {
+    if (on) {
+      clearTimeout(this.leaveTimer);
+      if (!this.inside) {
+        clearTimeout(this.enterTimer);
+        this.enterTimer = setTimeout(() => this.commit(true), 200);
+      }
+    } else {
+      clearTimeout(this.enterTimer);
+      if (this.inside || this.enterTimer) {
+        clearTimeout(this.leaveTimer);
+        this.leaveTimer = setTimeout(() => this.commit(false), 200);
+      }
+    }
+  },
+
+  commit(on) {
+    this.inside = on;
+    const v = els.video;
+    if (!state.media) return;
+    if (on) {
+      if (this.hold || v.paused) return;
+      this.ownChange = true;
+      this.ownTarget = true;
+      v.pause();
+      this.hoverPaused = true;
+    } else {
+      this.hold = false;
+      if (!this.hoverPaused) return;
+      this.ownChange = true;
+      this.ownTarget = false;
+      this.hoverPaused = false;
+      v.play().catch(() => {});
+    }
+  },
+
+  onVideoPauseState(isPaused) {
+    if (this.ownChange && isPaused === this.ownTarget) {
+      this.ownChange = false;
+      return;
+    }
+    this.ownChange = false;
+    this.hoverPaused = false;
+    if (this.inside) this.hold = true;
+  }
+};
+
+// ── Transcript ──────────────────────────────────────────────────────────────
 function resetTranscript() {
   els.transcriptList.innerHTML = "";
   state.renderedIds = [];
@@ -657,7 +1308,6 @@ function renderTranscript() {
   while (k < oldIds.length && k < ids.length && oldIds[k] === ids[k]) k++;
   if (k === oldIds.length && k === ids.length) return;
 
-  // Rows before k are unchanged; re-create the rest (new cues usually land at or near the end).
   for (let i = k; i < oldIds.length; i++) {
     state.cueEls.get(oldIds[i])?.remove();
     state.cueEls.delete(oldIds[i]);
@@ -714,6 +1364,22 @@ function renderCueStrip(t) {
 }
 
 // ── Playback loop ───────────────────────────────────────────────────────────
+function renderBufferedRanges(v, dur) {
+  const layer = els.seekBufferedLayer;
+  layer.innerHTML = "";
+  if (dur <= 0) return;
+  for (let i = 0; i < v.buffered.length; i++) {
+    const start = Math.max(0, v.buffered.start(i));
+    const end = Math.min(dur, v.buffered.end(i));
+    if (end <= start) continue;
+    const seg = document.createElement("div");
+    seg.className = "seek-buf-seg";
+    seg.style.left = `${(start / dur) * 100}%`;
+    seg.style.width = `${((end - start) / dur) * 100}%`;
+    layer.appendChild(seg);
+  }
+}
+
 let lastSlowUpdate = 0;
 function tick() {
   requestAnimationFrame(tick);
@@ -723,8 +1389,10 @@ function tick() {
   const dur = v.duration || 0;
 
   if (!state.dragging) {
-    els.seekRange.value = dur > 0 ? String(Math.round((v.currentTime / dur) * 1000)) : "0";
-    els.seekPlayed.style.width = dur > 0 ? `${(v.currentTime / dur) * 100}%` : "0";
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (v.currentTime / dur) * 100)) : 0;
+    els.seekRange.value = String(Math.round(pct * 10));
+    els.seekPlayed.style.width = `${pct}%`;
+    els.seekThumb.style.left = `${pct}%`;
     els.timeLabel.textContent = `${formatMs(t)} / ${formatMs(dur * 1000)}`;
   }
   updateActiveCue(findCueIndexAtTime(t));
@@ -733,15 +1401,15 @@ function tick() {
   const now = performance.now();
   if (now - lastSlowUpdate > 500) {
     lastSlowUpdate = now;
+    renderBufferedRanges(v, dur);
     let ahead = 0;
-    let bufEnd = 0;
     for (let i = 0; i < v.buffered.length; i++) {
-      bufEnd = Math.max(bufEnd, v.buffered.end(i));
-      if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime) ahead = v.buffered.end(i) - v.currentTime;
+      if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime) {
+        ahead = Math.max(ahead, v.buffered.end(i) - v.currentTime);
+      }
     }
-    els.seekBuffered.style.width = dur > 0 ? `${Math.min(100, (bufEnd / dur) * 100)}%` : "0";
     const s = Math.max(0, Math.round(ahead));
-    els.cacheLabel.textContent = state.media ? `Cache: ${s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${s}s`}` : "";
+    els.cacheLabel.textContent = state.media ? `cache: ${s} s` : "";
   }
 }
 
@@ -751,33 +1419,66 @@ function showControls() {
   els.videoCard.classList.remove("controls-hidden", "hide-cursor");
   clearTimeout(hideTimer);
   hideTimer = setTimeout(() => {
-    if (!els.video.paused && els.trackMenu.hidden && !state.dragging) els.videoCard.classList.add("controls-hidden", "hide-cursor");
+    const hoveredControls = els.controls.matches(":hover");
+    if (!els.video.paused && els.trackMenu.hidden && !state.dragging && !hoveredControls) {
+      els.videoCard.classList.add("controls-hidden", "hide-cursor");
+    }
   }, 2500);
 }
 
-const togglePlay = () => (els.video.paused ? els.video.play().catch(() => {}) : els.video.pause());
+const togglePlay = () => {
+  closeDictPopup();
+  if (els.video.paused) els.video.play().catch(() => {});
+  else els.video.pause();
+};
+
+function armSeekGuard() {
+  state.seekGuardUntil = performance.now() + SEEK_GUARD_MS;
+}
 
 function seekBy(sec) {
   const v = els.video;
   if (!v.duration) return;
-  v.currentTime = Math.max(0, Math.min(v.duration - 0.2, v.currentTime + sec));
+  armSeekGuard();
+  v.currentTime = Math.max(0, Math.min(v.duration - 0.1, v.currentTime + sec));
+  state.activeCueIndex = findCueIndexAtTime(nowMs());
+  state.activeCueId = state.cues[state.activeCueIndex]?.id ?? -1;
+  markActiveCueEl(false);
+  renderActiveCue(false);
   osd(`${sec > 0 ? "+" : ""}${sec}s  ${formatMs(v.currentTime * 1000)}`);
+}
+
+function frameStep(dir) {
+  const v = els.video;
+  if (!v.duration) return;
+  v.pause();
+  armSeekGuard();
+  v.currentTime = Math.max(0, Math.min(v.duration - 0.05, v.currentTime + dir * FRAME_STEP_SEC));
+  osd(dir > 0 ? "Frame +1" : "Frame −1");
 }
 
 function seekToCue(idx) {
   const cue = state.cues[idx];
   if (!cue) return;
+  closeDictPopup();
+  armSeekGuard();
+  state.activeCueIndex = idx;
+  state.activeCueId = cue.id;
+  state.lastPausedCueId = -1;
+  markActiveCueEl(false);
+  renderActiveCue(false);
   els.video.currentTime = Math.max(0, (cue.startMs + state.syncOffsetMs) / 1000);
   els.video.play().catch(() => {});
 }
 
 function stepSubtitle(delta) {
   if (!state.cues.length) return;
+  closeDictPopup();
   if (state.activeCueIndex >= 0) {
     seekToCue(Math.max(0, Math.min(state.cues.length - 1, state.activeCueIndex + delta)));
     return;
   }
-  const t = nowMs() - state.syncOffsetMs;
+  const t = nowMs() + CUE_LEAD_MS - state.syncOffsetMs;
   const next = state.cues.findIndex((c) => c.startMs > t);
   if (delta > 0) seekToCue(next >= 0 ? next : state.cues.length - 1);
   else seekToCue(next > 0 ? next - 1 : next < 0 ? state.cues.length - 1 : 0);
@@ -794,17 +1495,21 @@ function stepSpeed(dir) {
   setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, (i < 0 ? 3 : i) + dir))]);
 }
 
-function setSyncOffset(ms) {
+function setSyncOffset(ms, showOsd = true) {
   state.syncOffsetMs = Math.round(ms);
+  prefs.syncOffsetMs = state.syncOffsetMs;
+  savePrefs();
   els.syncOffsetLabel.textContent = `${(state.syncOffsetMs / 1000).toFixed(1)}s`;
-  osd(`Subtitle delay ${(state.syncOffsetMs / 1000).toFixed(1)}s`);
+  if (showOsd) osd(`Subtitle delay ${(state.syncOffsetMs / 1000).toFixed(1)}s`);
 }
 
 function setTranslate(on) {
-  state.translate = on;
-  els.translateBtn.classList.toggle("is-on", on);
-  els.translateBtn.setAttribute("aria-pressed", String(on));
-  els.translateBtn.textContent = `Translate: ${on ? "ON" : "OFF"}`;
+  state.translate = Boolean(on);
+  prefs.translate = state.translate;
+  savePrefs();
+  els.translateBtn.classList.toggle("is-on", state.translate);
+  els.translateBtn.setAttribute("aria-pressed", String(state.translate));
+  els.translateBtn.textContent = `Translate: ${state.translate ? "ON" : "OFF"}`;
   renderActiveCue(false);
 }
 
@@ -815,6 +1520,7 @@ function setLayout(name) {
   for (const [n] of LAYOUTS) els.playerView.classList.toggle(`layout-${n}`, n === entry[0]);
   els.layoutLabel.textContent = entry[1];
   markActiveCueEl(true);
+  requestAnimationFrame(fitSubtitlePanel);
 }
 
 function toggleSubsVisible() {
@@ -828,44 +1534,557 @@ function toggleFullscreen() {
   else els.videoCard.requestFullscreen?.();
 }
 
-// ── Dictionary popup ────────────────────────────────────────────────────────
-async function showDictionary(word, rect) {
-  els.video.pause();
-  els.dictWord.textContent = word;
-  els.dictPhonetic.textContent = "";
-  els.dictTranslation.textContent = "Translating…";
-  els.dictDefs.innerHTML = "";
-  els.dictPopup.hidden = false;
-  const left = Math.min(window.innerWidth - 330, Math.max(12, rect.left));
-  const top = rect.top > 240 ? rect.top - 190 : rect.bottom + 8;
-  els.dictPopup.style.left = `${left}px`;
-  els.dictPopup.style.top = `${Math.max(12, top)}px`;
-
-  const [trans, dict] = await Promise.all([
-    translateText(word, prefs.studyLang, prefs.nativeLang, state.settings).catch(() => ""),
-    lookupDictionary(word, prefs.studyLang).catch(() => ({ phonetic: "", entries: [] }))
-  ]);
-  els.dictTranslation.textContent = trans || "(No translation available)";
-  if (dict.phonetic) els.dictPhonetic.textContent = dict.phonetic;
-  els.dictDefs.innerHTML = "";
-  if (!dict.entries.length) {
-    els.dictDefs.textContent = "No dictionary definitions found.";
-    return;
+// ── Dictionary Popup ────────────────────────────────────────────────────────
+function getFiveLineContext(cueIdx) {
+  const idx = cueIdx >= 0 ? cueIdx : state.activeCueIndex;
+  if (idx < 0 || !state.cues.length) return ["", "", "", "", ""];
+  const out = [];
+  for (let offset = -2; offset <= 2; offset++) {
+    const c = state.cues[idx + offset];
+    out.push(c ? c.text.replace(/\s+/g, " ").trim() : "");
   }
-  for (const e of dict.entries) {
-    const pos = document.createElement("div");
-    pos.className = "dict-pos";
-    pos.textContent = e.pos;
-    els.dictDefs.appendChild(pos);
-    for (const d of e.defs) {
-      const div = document.createElement("div");
-      div.textContent = `• ${d}`;
-      els.dictDefs.appendChild(div);
-    }
+  return out;
+}
+
+function placeDictPopup(rect) {
+  const popup = els.dictPopup;
+  if (popup.hidden) return;
+  const margin = 8;
+  const pw = Math.min(380, window.innerWidth - margin * 2);
+  popup.style.width = `${pw}px`;
+  const ph = popup.offsetHeight || 260;
+  const anchorX = rect.left + (rect.width || 0) / 2;
+  const left = Math.max(margin, Math.min(window.innerWidth - pw - margin, anchorX - pw / 2));
+  const below = rect.bottom + 10;
+  const above = rect.top - 10 - ph;
+  let top = margin;
+  if (below + ph <= window.innerHeight - margin) top = below;
+  else if (above >= margin) top = above;
+  else top = Math.max(margin, window.innerHeight - ph - margin);
+  popup.style.left = `${left}px`;
+  popup.style.top = `${top}px`;
+}
+
+function closeDictPopup() {
+  if (!els.dictPopup.hidden) {
+    state.dict.abort?.abort();
+    state.dict.abort = null;
+    els.dictPopup.hidden = true;
   }
 }
 
-// ── Wiring ──────────────────────────────────────────────────────────────────
+async function copyWordSafe(word) {
+  if (!word) return;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(word);
+      osd(`Copied "${word}"`);
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  const ta = document.createElement("textarea");
+  ta.value = word;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+    osd(`Copied "${word}"`);
+  } catch {
+    // Ignore
+  }
+  ta.remove();
+  focusPlayer();
+}
+
+async function showDictionary(word, rect, cueIndex = -1, { fromLearning = false } = {}) {
+  if (!fromLearning && state.media) els.video.pause();
+  state.dict.abort?.abort();
+  const abort = new AbortController();
+  const seq = ++state.dict.seq;
+  const cues = fromLearning ? ["", "", "", "", ""] : getFiveLineContext(cueIndex);
+
+  state.dict = {
+    word,
+    phonetic: "",
+    audioUrl: "",
+    translation: "",
+    defs: "",
+    contextDef: "",
+    cueIndex: cueIndex >= 0 ? cueIndex : state.activeCueIndex,
+    cues,
+    saved: false,
+    abort,
+    seq
+  };
+
+  els.dictWord.textContent = word;
+  els.dictPhonetic.textContent = "";
+  els.dictTranslation.textContent = "Translating…";
+  els.dictDefs.textContent = "Looking up…";
+  els.dictSaveBtn.disabled = false;
+  els.dictSaveBtn.classList.remove("is-saved");
+  els.dictSaveBtn.textContent = "Save word";
+  els.dictWiktLink.href = `https://${encodeURIComponent((prefs.studyLang || "en").split("-")[0])}.wiktionary.org/wiki/${encodeURIComponent(word)}`;
+
+  const ctxProvider = state.settings.contextProvider || "off";
+  const canContext = !fromLearning && ctxProvider !== "off" && Boolean(state.settings.apiKey) && cues.some(Boolean);
+  els.dictContextSection.hidden = ctxProvider === "off" || fromLearning;
+  els.dictContextBody.className = "dict-context-body is-muted";
+  els.dictContextBody.textContent = canContext
+    ? "Explaining…"
+    : !state.settings.apiKey
+      ? "Add an API key in Settings to enable Context AI."
+      : "";
+
+  els.dictPopup.hidden = false;
+  placeDictPopup(rect);
+
+  // Resolve translation, dictionary definitions, and Context AI independently (matching desktop)
+  // so a slow/blocked translation never delays dictionary definitions or pronunciation.
+  translateText(word, prefs.studyLang, prefs.nativeLang, state.settings, abort.signal)
+    .catch(() => "")
+    .then((trans) => {
+      if (state.dict.seq !== seq) return;
+      state.dict.translation = trans || "";
+      els.dictTranslation.textContent = trans || "No translation";
+      placeDictPopup(rect);
+    });
+
+  lookupDictionary(word, prefs.studyLang)
+    .catch(() => ({ phonetic: "", audioUrl: "", entries: [] }))
+    .then((dict) => {
+      if (state.dict.seq !== seq) return;
+      state.dict.phonetic = dict.phonetic || "";
+      state.dict.audioUrl = dict.audioUrl || "";
+      if (dict.phonetic) els.dictPhonetic.textContent = dict.phonetic;
+
+      els.dictDefs.innerHTML = "";
+      if (!dict.entries?.length) {
+        els.dictDefs.textContent = "No dictionary entry found.";
+        state.dict.defs = "";
+      } else {
+        const defLines = [];
+        for (const e of dict.entries) {
+          const pos = document.createElement("div");
+          pos.className = "dict-pos";
+          pos.textContent = e.pos;
+          els.dictDefs.appendChild(pos);
+          e.defs.forEach((d, idx) => {
+            const div = document.createElement("div");
+            div.className = "dict-def-line";
+            div.textContent = `${idx + 1}. ${d}`;
+            els.dictDefs.appendChild(div);
+            defLines.push(e.pos ? `${e.pos}: ${d}` : d);
+          });
+        }
+        state.dict.defs = defLines.join("\n");
+      }
+      placeDictPopup(rect);
+
+      if (prefs.autoPlayWordAudio) {
+        speakWord(word, prefs.studyLang, state.dict.audioUrl).catch(() => {});
+      }
+    });
+
+  if (canContext) {
+    explainWordInContext({
+      word,
+      cues,
+      studyLang: prefs.studyLang,
+      nativeLang: prefs.nativeLang,
+      settings: state.settings,
+      signal: abort.signal
+    })
+      .then((explanation) => {
+        if (state.dict.seq !== seq) return;
+        state.dict.contextDef = explanation;
+        els.dictContextBody.className = "dict-context-body";
+        els.dictContextBody.textContent = explanation;
+        placeDictPopup(rect);
+      })
+      .catch((err) => {
+        if (err?.name === "AbortError" || state.dict.seq !== seq) return;
+        els.dictContextBody.className = "dict-context-body is-err";
+        els.dictContextBody.textContent = err.message || String(err);
+        placeDictPopup(rect);
+      });
+  }
+}
+
+async function saveCurrentDictWord() {
+  const d = state.dict;
+  if (!d.word || d.saved) return;
+  try {
+    const cue = state.cues[d.cueIndex];
+    await saveWord({
+      word: d.word,
+      studyLang: prefs.studyLang,
+      nativeLang: prefs.nativeLang,
+      cues: d.cues,
+      dictDef: d.defs,
+      phonetic: d.phonetic,
+      audioUrl: d.audioUrl,
+      contextDef: d.contextDef,
+      translation: d.translation,
+      sourceName: state.media?.name || "",
+      cueStartMs: cue ? cue.startMs : 0
+    });
+    d.saved = true;
+    els.dictSaveBtn.disabled = true;
+    els.dictSaveBtn.classList.add("is-saved");
+    els.dictSaveBtn.textContent = "Saved ✓";
+    if (state.learningOpen) learningCtrl.refresh();
+  } catch (err) {
+    osd(`Save failed: ${err.message || err}`);
+  }
+}
+
+// ── Settings & Shortcuts ────────────────────────────────────────────────────
+function syncSettingsProviderVisibility() {
+  const provider = els.translationProviderSelect.value;
+  const ctx = els.contextProviderSelect.value;
+  const needsKey = !["gtx", "mymemory"].includes(provider) || ctx !== "off";
+  els.apiKeyGroup.hidden = !needsKey;
+  els.openaiGroup.hidden = provider !== "openai" && ctx !== "openai";
+}
+
+function openSettings() {
+  els.translationProviderSelect.value = state.settings.provider || "gtx";
+  els.apiKeyInput.value = state.settings.apiKey || "";
+  els.openaiBaseUrlInput.value = state.settings.openaiBaseUrl || "https://api.openai.com/v1";
+  els.openaiModelInput.value = state.settings.openaiModel || "gpt-4o-mini";
+  els.contextProviderSelect.value = state.settings.contextProvider || "off";
+  els.contextPromptInput.value = state.settings.contextPrompt || DEFAULT_CONTEXT_PROMPT;
+  els.subtitleScaleRange.value = String(prefs.subtitleScale || 1);
+  els.subtitleScaleLabel.textContent = `${Math.round((prefs.subtitleScale || 1) * 100)}%`;
+  els.autoPlayWordAudioCheck.checked = Boolean(prefs.autoPlayWordAudio);
+  els.syncOffsetLabel.textContent = `${(state.syncOffsetMs / 1000).toFixed(1)}s`;
+  els.openSubtitlesApiKeyInput.value = state.settings.openSubtitlesApiKey || "";
+  els.googleClientIdInput.value = state.settings.googleClientId || "";
+  els.backupScheduleSelect.value = state.settings.backupSchedule || "off";
+  syncGoogleBackupUi();
+  syncSettingsProviderVisibility();
+  els.settingsModal.hidden = false;
+}
+
+// ── OpenSubtitles Modal ─────────────────────────────────────────────────────
+let openSubsAbort = null;
+
+function setOpenSubsStatus(text, isErr = false) {
+  els.openSubsStatus.hidden = !text;
+  els.openSubsStatus.textContent = text || "";
+  els.openSubsStatus.className = "hint-text" + (isErr ? " is-err" : "");
+}
+
+function openOpenSubtitlesModal() {
+  if (!els.openSubsLangSelect.options.length) {
+    for (const [code, name] of LANGUAGES) {
+      els.openSubsLangSelect.add(new Option(name, code.split("-")[0]));
+    }
+  }
+  const studyBase = (prefs.studyLang || "en").split("-")[0];
+  els.openSubsLangSelect.value = studyBase;
+  if (!els.openSubsLangSelect.value) els.openSubsLangSelect.selectedIndex = 0;
+
+  els.openSubsQueryInput.value = suggestOpenSubtitlesQuery(state.media?.name || "");
+  els.openSubsResults.innerHTML = "";
+  setOpenSubsStatus("");
+  els.openSubtitlesModal.hidden = false;
+  els.openSubsQueryInput.focus();
+  els.openSubsQueryInput.select();
+  if (els.openSubsQueryInput.value.trim()) runOpenSubtitlesSearch();
+}
+
+function closeOpenSubtitlesModal() {
+  openSubsAbort?.abort();
+  openSubsAbort = null;
+  els.openSubtitlesModal.hidden = true;
+  blurActiveControl();
+  focusPlayer();
+}
+
+async function runOpenSubtitlesSearch() {
+  const query = els.openSubsQueryInput.value.trim();
+  if (!query) {
+    setOpenSubsStatus("Enter a movie or TV show title.", true);
+    return;
+  }
+  openSubsAbort?.abort();
+  openSubsAbort = new AbortController();
+  els.openSubsSearchBtn.disabled = true;
+  els.openSubsResults.innerHTML = "";
+  setOpenSubsStatus("Searching OpenSubtitles…");
+
+  try {
+    const rows = await searchOpenSubtitles({
+      query,
+      language: els.openSubsLangSelect.value,
+      apiKey: state.settings.openSubtitlesApiKey,
+      signal: openSubsAbort.signal
+    });
+    setOpenSubsStatus(rows.length ? `${rows.length} subtitles found — click one to load` : "No subtitles found.");
+    for (const row of rows) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "opensubs-row";
+
+      const name = document.createElement("span");
+      name.className = "opensubs-name";
+      name.textContent = row.name;
+      name.title = row.name;
+
+      const dl = document.createElement("span");
+      dl.className = "opensubs-dl";
+      dl.textContent = `↓ ${row.downloadsLabel}`;
+
+      btn.append(name, dl);
+      if (row.trusted) {
+        const b = document.createElement("span");
+        b.className = "os-badge is-trusted";
+        b.textContent = "Trusted";
+        btn.appendChild(b);
+      }
+      if (row.hearingImpaired) {
+        const b = document.createElement("span");
+        b.className = "os-badge is-hi";
+        b.textContent = "HI";
+        btn.appendChild(b);
+      }
+      if (row.hd) {
+        const b = document.createElement("span");
+        b.className = "os-badge is-hd";
+        b.textContent = "HD";
+        btn.appendChild(b);
+      }
+
+      btn.addEventListener("click", async () => {
+        for (const el of els.openSubsResults.querySelectorAll("button")) el.disabled = true;
+        setOpenSubsStatus(`Downloading ${row.name}…`);
+        try {
+          const { name: subName, text } = await downloadOpenSubtitle({
+            fileId: row.fileId,
+            fileName: row.name,
+            apiKey: state.settings.openSubtitlesApiKey,
+            signal: openSubsAbort.signal
+          });
+          addExternalSubtitleText(subName, text);
+          closeOpenSubtitlesModal();
+          osd(`Loaded: ${subName}`);
+        } catch (err) {
+          if (err?.name === "AbortError") return;
+          setOpenSubsStatus(err.message || String(err), true);
+          for (const el of els.openSubsResults.querySelectorAll("button")) el.disabled = false;
+        }
+      });
+      els.openSubsResults.appendChild(btn);
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    setOpenSubsStatus(err.message || String(err), true);
+  } finally {
+    els.openSubsSearchBtn.disabled = false;
+  }
+}
+
+// ── Google Sign-In & Drive Backup ───────────────────────────────────────────
+let pendingAfterSignIn = null;
+
+function syncGoogleBackupUi() {
+  const auth = getGoogleAuthState();
+  els.googleAuthStatus.textContent = auth.signedIn ? (auth.email || "Signed in") : "Signed out";
+  els.googleSignInBtn.hidden = auth.signedIn;
+  els.googleSignOutBtn.hidden = !auth.signedIn;
+
+  const meta = loadBackupMeta();
+  if (meta.lastBackupAt) {
+    const dt = new Date(meta.lastBackupAt).toLocaleString();
+    const kb = meta.lastBackupSize ? `${Math.max(1, Math.round(meta.lastBackupSize / 1024))} KB` : "";
+    els.backupSummaryLabel.textContent = kb ? `Last: ${dt} · ${kb}` : `Last: ${dt}`;
+  } else {
+    els.backupSummaryLabel.textContent = "No backups yet";
+  }
+}
+
+function setBackupStatus(text, isErr = false) {
+  els.backupStatusText.hidden = !text;
+  els.backupStatusText.textContent = text || "";
+  els.backupStatusText.className = "hint-text" + (isErr ? " is-err" : "");
+}
+
+function openSignInModal(purposeText, onSignedIn) {
+  pendingAfterSignIn = onSignedIn || null;
+  els.signInPurposeText.textContent =
+    purposeText || "Sign in with Google to back up and restore your vocabulary library and settings in Drive.";
+  els.signInModalError.hidden = true;
+  els.signInModalError.textContent = "";
+  els.confirmSignInBtn.disabled = false;
+  els.confirmSignInBtn.textContent = "Sign in with Google";
+  els.signInModal.hidden = false;
+}
+
+function closeSignInModal() {
+  pendingAfterSignIn = null;
+  els.signInModal.hidden = true;
+}
+
+async function handleGoogleSignIn(fromModal = false) {
+  const cid = (els.googleClientIdInput.value || state.settings.googleClientId || "").trim();
+  if (cid) {
+    state.settings.googleClientId = cid;
+    saveSettings();
+  }
+  const errEl = fromModal ? els.signInModalError : els.googleAuthError;
+  errEl.hidden = true;
+  if (fromModal) {
+    els.confirmSignInBtn.disabled = true;
+    els.confirmSignInBtn.textContent = "Waiting for Google…";
+  } else {
+    els.googleSignInBtn.disabled = true;
+  }
+  try {
+    await signInWithGoogle(cid);
+    syncGoogleBackupUi();
+    const cb = pendingAfterSignIn;
+    if (fromModal) closeSignInModal();
+    if (cb) await cb();
+  } catch (err) {
+    errEl.textContent = err.message || String(err);
+    errEl.hidden = false;
+  } finally {
+    els.googleSignInBtn.disabled = false;
+    els.confirmSignInBtn.disabled = false;
+    els.confirmSignInBtn.textContent = "Sign in with Google";
+  }
+}
+
+async function runBackupNow(interactive = true) {
+  const auth = getGoogleAuthState();
+  if (!auth.signedIn) {
+    if (interactive) {
+      openSignInModal("Sign in with Google to back up your saved words and settings to Drive.", () => runBackupNow(false));
+    }
+    return;
+  }
+  setBackupStatus("Backing up to Google Drive…");
+  els.backupNowBtn.disabled = true;
+  try {
+    const token = await ensureGoogleToken(state.settings.googleClientId);
+    const words = await getAllWords();
+    await uploadDriveBackup(token, {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      words,
+      settings: state.settings,
+      prefs
+    });
+    syncGoogleBackupUi();
+    setBackupStatus(`Backup complete (${words.length} words saved).`);
+    await refreshDriveArchives(false);
+  } catch (err) {
+    setBackupStatus(err.message || String(err), true);
+  } finally {
+    els.backupNowBtn.disabled = false;
+  }
+}
+
+async function refreshDriveArchives(interactive = true) {
+  const auth = getGoogleAuthState();
+  if (!auth.signedIn) {
+    if (interactive) {
+      openSignInModal("Sign in with Google to list your Drive backups.", () => refreshDriveArchives(false));
+    }
+    return;
+  }
+  setBackupStatus("Loading backups from Google Drive…");
+  els.refreshBackupsBtn.disabled = true;
+  try {
+    const token = await ensureGoogleToken(state.settings.googleClientId);
+    const files = await listDriveBackups(token);
+    els.backupArchivesList.innerHTML = "";
+    els.backupArchivesList.hidden = files.length === 0;
+    if (!files.length) {
+      setBackupStatus("No backups found in Drive appDataFolder.");
+      return;
+    }
+    setBackupStatus(`${files.length} backup(s) available.`);
+    for (const f of files) {
+      const row = document.createElement("div");
+      row.className = "backup-row";
+      const meta = document.createElement("span");
+      meta.className = "backup-meta";
+      const when = f.createdTime ? new Date(f.createdTime).toLocaleString() : f.name;
+      const kb = f.size ? `${Math.max(1, Math.round(Number(f.size) / 1024))} KB` : "";
+      meta.textContent = kb ? `${when} (${kb})` : when;
+
+      const restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "mini-btn";
+      restoreBtn.textContent = "Restore";
+      restoreBtn.addEventListener("click", async () => {
+        if (!window.confirm("Restore words and settings from this Google Drive backup?")) return;
+        restoreBtn.disabled = true;
+        setBackupStatus("Restoring backup…");
+        try {
+          const data = await downloadDriveBackup(token, f.id);
+          if (Array.isArray(data?.words)) {
+            await importLibraryJson(JSON.stringify({ version: 1, words: data.words }));
+          }
+          if (data?.settings && typeof data.settings === "object") {
+            state.settings = { ...DEFAULT_SETTINGS, ...state.settings, ...data.settings };
+            saveSettings();
+          }
+          if (data?.prefs && typeof data.prefs === "object") {
+            Object.assign(prefs, data.prefs);
+            savePrefs();
+          }
+          if (state.learningOpen) learningCtrl.refresh();
+          setBackupStatus("Backup restored successfully.");
+          osd("Backup restored");
+        } catch (err) {
+          setBackupStatus(err.message || String(err), true);
+        } finally {
+          restoreBtn.disabled = false;
+        }
+      });
+      row.append(meta, restoreBtn);
+      els.backupArchivesList.appendChild(row);
+    }
+  } catch (err) {
+    setBackupStatus(err.message || String(err), true);
+  } finally {
+    els.refreshBackupsBtn.disabled = false;
+  }
+}
+
+function checkScheduledBackup() {
+  const schedule = state.settings.backupSchedule || "off";
+  const auth = getGoogleAuthState();
+  if (!auth.signedIn || !state.settings.googleClientId) return;
+  const meta = loadBackupMeta();
+  if (isBackupDue(meta.lastBackupAt, schedule)) {
+    runBackupNow(false).catch(() => {});
+  }
+}
+
+function closeSettings() {
+  els.settingsModal.hidden = true;
+  blurActiveControl();
+  focusPlayer();
+}
+
+function toggleShortcuts() {
+  els.shortcutsModal.hidden = !els.shortcutsModal.hidden;
+  if (els.shortcutsModal.hidden) {
+    blurActiveControl();
+    focusPlayer();
+  }
+}
+
+// ── Language selectors ──────────────────────────────────────────────────────
 function initLanguageSelectors() {
   for (const [code, name] of LANGUAGES) {
     els.studyLangSelect.add(new Option(name, code));
@@ -879,11 +2098,14 @@ function initLanguageSelectors() {
     savePrefs();
     state.cueTransCache.clear();
     renderActiveCue(true);
+    blurActiveControl();
+    focusPlayer();
   };
   els.studyLangSelect.addEventListener("change", onChange);
   els.nativeLangSelect.addEventListener("change", onChange);
 }
 
+// ── Keyboard shortcuts ──────────────────────────────────────────────────────
 const KEYS = {
   " ": togglePlay,
   k: togglePlay,
@@ -891,6 +2113,8 @@ const KEYS = {
   ArrowRight: () => seekBy(5),
   ArrowUp: () => seekBy(60),
   ArrowDown: () => seekBy(-60),
+  ",": () => frameStep(-1),
+  ".": () => frameStep(1),
   a: () => stepSubtitle(-1),
   d: () => stepSubtitle(1),
   s: () => els.repeatSubBtn.click(),
@@ -903,17 +2127,25 @@ const KEYS = {
   x: () => setSyncOffset(state.syncOffsetMs + 100),
   "[": () => stepSpeed(-1),
   "]": () => stepSpeed(1),
+  Backspace: () => setSpeed(1),
+  "9": () => applyVolume(prefs.volume - 5, true),
+  "0": () => applyVolume(prefs.volume + 5, true),
   l: () => els.layoutBtn.click(),
   f: toggleFullscreen,
-  m: () => { els.video.muted = !els.video.muted; osd(els.video.muted ? "Muted" : "Unmuted"); }
+  m: () => { els.video.muted = !els.video.muted; osd(els.video.muted ? "Muted" : "Unmuted"); },
+  "?": toggleShortcuts,
+  F1: toggleShortcuts
 };
 
 function bindEvents() {
   const v = els.video;
 
   // Home
-  els.homeBtn.addEventListener("click", showHome);
-  window.addEventListener("popstate", () => { if (!els.playerView.hidden) showHome(); });
+  els.homeBtn.addEventListener("click", () => { showHome(); blurActiveControl(); });
+  window.addEventListener("popstate", () => {
+    if (state.learningOpen) closeLearning();
+    else if (!els.playerView.hidden) showHome();
+  });
   els.urlForm.addEventListener("submit", (e) => {
     e.preventDefault();
     openUrl(els.videoUrlInput.value);
@@ -922,35 +2154,97 @@ function bindEvents() {
     openFile(e.target.files?.[0]);
     e.target.value = "";
   });
-  window.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    els.homeView.classList.add("is-drag");
+  els.clearRecentBtn.addEventListener("click", () => {
+    prefs.recent = [];
+    savePrefs();
+    renderRecentList();
   });
-  window.addEventListener("dragleave", () => els.homeView.classList.remove("is-drag"));
+
+  // Drag & drop (files or URLs) anywhere in the app
+  const isDragPayload = (dt) => Boolean(dt?.types && (dt.types.includes("Files") || dt.types.includes("text/uri-list") || dt.types.includes("text/plain")));
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    if (!isDragPayload(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    document.body.classList.add("is-drag");
+  });
+  window.addEventListener("dragover", (e) => {
+    if (!isDragPayload(e.dataTransfer)) return;
+    e.preventDefault();
+  });
+  window.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) document.body.classList.remove("is-drag");
+  });
   window.addEventListener("drop", (e) => {
     e.preventDefault();
-    els.homeView.classList.remove("is-drag");
+    dragDepth = 0;
+    document.body.classList.remove("is-drag");
     const file = e.dataTransfer?.files?.[0];
-    if (!file) return;
-    if (/\.(srt|vtt|ass|ssa)$/i.test(file.name) && state.media) loadExternalSub(file);
-    else openFile(file);
+    if (file) {
+      if (/\.(srt|vtt|ass|ssa)$/i.test(file.name) && state.media) loadExternalSub(file);
+      else openFile(file);
+      return;
+    }
+    const droppedUrl = (e.dataTransfer?.getData("text/uri-list") || e.dataTransfer?.getData("text/plain") || "").trim().split(/\r?\n/)[0];
+    if (/^https?:\/\//i.test(droppedUrl)) {
+      openUrl(droppedUrl);
+    }
+  });
+
+  // Global paste: paste a media/subtitle file or an http(s) media URL anywhere in the app
+  window.addEventListener("paste", (e) => {
+    const target = e.target;
+    const inEditable = target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable);
+    const file = e.clipboardData?.files?.[0];
+    if (file) {
+      e.preventDefault();
+      if (/\.(srt|vtt|ass|ssa)$/i.test(file.name) && state.media) loadExternalSub(file);
+      else openFile(file);
+      return;
+    }
+    if (inEditable) return;
+    const text = (e.clipboardData?.getData("text/plain") || "").trim();
+    if (/^https?:\/\/\S+$/i.test(text)) {
+      e.preventDefault();
+      openUrl(text);
+    }
   });
 
   // Topbar
-  els.translateBtn.addEventListener("click", () => setTranslate(!state.translate));
+  els.translateBtn.addEventListener("click", () => { setTranslate(!state.translate); blurActiveControl(); });
   els.layoutBtn.addEventListener("click", () => {
     const i = LAYOUTS.findIndex(([n]) => n === prefs.layout);
     setLayout(LAYOUTS[(i + 1) % LAYOUTS.length][0]);
+    blurActiveControl();
   });
+  els.learningBtn.addEventListener("click", () => { openLearning(); blurActiveControl(); });
+  els.shortcutsBtn.addEventListener("click", () => { toggleShortcuts(); blurActiveControl(); });
+  els.settingsBtn.addEventListener("click", () => { openSettings(); blurActiveControl(); });
 
   // Video element
-  v.addEventListener("play", () => { els.playPauseBtn.textContent = "⏸"; showControls(); });
-  v.addEventListener("pause", () => { els.playPauseBtn.textContent = "▶"; showControls(); });
+  v.addEventListener("play", () => {
+    els.playPauseBtn.textContent = "⏸";
+    closeDictPopup();
+    hoverPause.onVideoPauseState(false);
+    showControls();
+  });
+  v.addEventListener("pause", () => {
+    els.playPauseBtn.textContent = "▶";
+    hoverPause.onVideoPauseState(true);
+    showControls();
+  });
   v.addEventListener("waiting", () => { els.spinner.hidden = false; });
   for (const ev of ["playing", "canplay", "pause", "emptied"]) v.addEventListener(ev, () => { els.spinner.hidden = true; });
+  v.addEventListener("loadedmetadata", scanNativeTextTracks);
+  if (v.textTracks) {
+    v.textTracks.addEventListener("addtrack", scanNativeTextTracks);
+  }
   v.addEventListener("timeupdate", () => state.provider?.onTime(nowMs()));
   let seekTimer = null;
   v.addEventListener("seeking", () => {
+    armSeekGuard();
     clearTimeout(seekTimer);
     seekTimer = setTimeout(() => state.provider?.onSeek(nowMs()), 120);
   });
@@ -964,10 +2258,12 @@ function bindEvents() {
     osd(msg);
   });
 
-  // Controls
+  // Controls & auto-hide
   els.videoCard.addEventListener("mousemove", showControls);
   els.videoCard.addEventListener("mouseleave", () => {
-    if (!v.paused && els.trackMenu.hidden) els.videoCard.classList.add("controls-hidden");
+    if (!v.paused && els.trackMenu.hidden && !state.dragging) {
+      els.videoCard.classList.add("controls-hidden", "hide-cursor");
+    }
   });
   v.addEventListener("click", () => {
     if (!els.trackMenu.hidden) {
@@ -977,61 +2273,92 @@ function bindEvents() {
     togglePlay();
   });
   v.addEventListener("dblclick", toggleFullscreen);
-  els.playPauseBtn.addEventListener("click", togglePlay);
+  els.playPauseBtn.addEventListener("click", () => { togglePlay(); blurActiveControl(); });
+
+  // Seek bar with hover timestamp tooltip & expanding rail
+  els.seekTrack.addEventListener("mousemove", (e) => {
+    const dur = v.duration || 0;
+    if (dur <= 0) {
+      els.seekHoverTip.hidden = true;
+      return;
+    }
+    const r = els.seekTrack.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+    els.seekHoverTip.textContent = formatMs(frac * dur * 1000);
+    els.seekHoverTip.style.left = `${frac * 100}%`;
+    els.seekHoverTip.hidden = false;
+  });
+  els.seekTrack.addEventListener("mouseleave", () => { els.seekHoverTip.hidden = true; });
   els.seekRange.addEventListener("input", () => {
     state.dragging = true;
+    els.seekTrack.classList.add("is-dragging");
     const dur = v.duration || 0;
-    els.seekPlayed.style.width = `${Number(els.seekRange.value) / 10}%`;
-    els.timeLabel.textContent = `${formatMs((Number(els.seekRange.value) / 1000) * dur * 1000)} / ${formatMs(dur * 1000)}`;
+    const pct = Number(els.seekRange.value) / 10;
+    els.seekPlayed.style.width = `${pct}%`;
+    els.seekThumb.style.left = `${pct}%`;
+    els.timeLabel.textContent = `${formatMs((pct / 100) * dur * 1000)} / ${formatMs(dur * 1000)}`;
   });
   els.seekRange.addEventListener("change", () => {
     const dur = v.duration || 0;
-    if (dur > 0) v.currentTime = (Number(els.seekRange.value) / 1000) * dur;
+    if (dur > 0) {
+      armSeekGuard();
+      v.currentTime = (Number(els.seekRange.value) / 1000) * dur;
+    }
     state.dragging = false;
+    els.seekTrack.classList.remove("is-dragging");
+    blurActiveControl();
   });
+
   els.subBtn.addEventListener("click", (e) => { e.stopPropagation(); openMenu("sub"); });
   els.audioBtn.addEventListener("click", (e) => { e.stopPropagation(); openMenu("audio"); });
-  els.speedBtn.addEventListener("click", () => {
-    const i = SPEEDS.indexOf(v.playbackRate);
-    setSpeed(SPEEDS[(i + 1) % SPEEDS.length]);
-  });
-  els.volumeRange.value = String(prefs.volume);
-  v.volume = prefs.volume;
+  els.speedBtn.addEventListener("click", (e) => { e.stopPropagation(); openMenu("speed"); });
+
+  applyVolume(prefs.volume, false);
   els.volumeRange.addEventListener("input", () => {
-    v.volume = Number(els.volumeRange.value);
     v.muted = false;
-    prefs.volume = v.volume;
-    savePrefs();
+    applyVolume(Number(els.volumeRange.value), false);
   });
   v.addEventListener("volumechange", () => {
-    els.muteBtn.textContent = v.muted || v.volume === 0 ? "🔇" : "🔈";
+    els.muteBtn.textContent = v.muted || prefs.volume === 0 ? "🔇" : "🔈";
   });
-  els.muteBtn.addEventListener("click", () => { v.muted = !v.muted; });
-  els.fullscreenBtn.addEventListener("click", toggleFullscreen);
+  els.muteBtn.addEventListener("click", () => { v.muted = !v.muted; blurActiveControl(); });
+  els.fullscreenBtn.addEventListener("click", () => { toggleFullscreen(); blurActiveControl(); });
   els.extSubInput.addEventListener("change", (e) => {
     loadExternalSub(e.target.files?.[0]);
     e.target.value = "";
   });
 
-  // Subtitle panel
-  els.prevSubBtn.addEventListener("click", () => stepSubtitle(-1));
-  els.nextSubBtn.addEventListener("click", () => stepSubtitle(1));
+  // Subtitle panel & hover-pause on active subtitle word containers
+  els.prevSubBtn.addEventListener("click", () => { stepSubtitle(-1); blurActiveControl(); });
+  els.nextSubBtn.addEventListener("click", () => { stepSubtitle(1); blurActiveControl(); });
   els.repeatSubBtn.addEventListener("click", () => {
     if (state.activeCueIndex >= 0) seekToCue(state.activeCueIndex);
     else stepSubtitle(-1);
+    blurActiveControl();
   });
+  els.autoPauseBtn.classList.toggle("is-on", state.autoPause);
   els.autoPauseBtn.addEventListener("click", () => {
     state.autoPause = !state.autoPause;
+    prefs.autoPause = state.autoPause;
+    savePrefs();
     els.autoPauseBtn.classList.toggle("is-on", state.autoPause);
     osd(`Auto-pause ${state.autoPause ? "ON" : "OFF"}`);
+    blurActiveControl();
   });
+
+  for (const el of [els.panelOrig, els.overlayOrig]) {
+    el.addEventListener("mouseenter", () => hoverPause.setInside(true));
+    el.addEventListener("mouseleave", () => hoverPause.setInside(false));
+  }
 
   // Clicks: words → dictionary, transcript row / strip segment → seek, outside → close popups
   document.addEventListener("click", (e) => {
     const word = e.target.closest?.(".word-token");
     if (word) {
       e.stopPropagation();
-      showDictionary(word.dataset.word || word.textContent, word.getBoundingClientRect());
+      const row = word.closest?.(".cue-item");
+      const cueIdx = row ? state.cues.findIndex((c) => c.id === Number(row.dataset.id)) : state.activeCueIndex;
+      showDictionary(word.dataset.word || word.textContent, word.getBoundingClientRect(), cueIdx);
       return;
     }
     const row = e.target.closest?.(".cue-item, .cue-seg");
@@ -1039,58 +2366,145 @@ function bindEvents() {
       seekToCue(state.cues.findIndex((c) => c.id === Number(row.dataset.id)));
       return;
     }
-    if (!els.dictPopup.hidden && !e.target.closest?.("#dictPopup")) els.dictPopup.hidden = true;
+    if (!els.dictPopup.hidden && !e.target.closest?.("#dictPopup")) closeDictPopup();
     if (!els.trackMenu.hidden && !e.target.closest?.("#trackMenu")) els.trackMenu.hidden = true;
   });
-  els.dictCloseBtn.addEventListener("click", () => { els.dictPopup.hidden = true; });
+
+  // Dictionary popup controls
+  els.dictCloseBtn.addEventListener("click", () => { closeDictPopup(); focusPlayer(); });
+  els.dictSaveBtn.addEventListener("click", () => { saveCurrentDictWord(); blurActiveControl(); });
+  els.dictSpeakBtn.addEventListener("click", () => {
+    if (state.dict.word) speakWord(state.dict.word, prefs.studyLang, state.dict.audioUrl).catch(() => {});
+    blurActiveControl();
+  });
+  els.dictCopyBtn.addEventListener("click", () => {
+    copyWordSafe(state.dict.word);
+    blurActiveControl();
+  });
 
   // Keyboard (mpv-like)
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       els.trackMenu.hidden = true;
-      els.dictPopup.hidden = true;
-      els.settingsModal.hidden = true;
+      closeDictPopup();
+      if (!els.openSubtitlesModal.hidden) closeOpenSubtitlesModal();
+      if (!els.signInModal.hidden) closeSignInModal();
+      if (!els.settingsModal.hidden) closeSettings();
+      if (!els.shortcutsModal.hidden) {
+        els.shortcutsModal.hidden = true;
+        focusPlayer();
+      }
       return;
     }
-    if (els.playerView.hidden || !els.settingsModal.hidden) return;
+    if (e.key === "F1" || (e.key === "?" && !["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName))) {
+      e.preventDefault();
+      toggleShortcuts();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      els.localFileInput.click();
+      return;
+    }
+    if (!els.settingsModal.hidden || !els.shortcutsModal.hidden || !els.openSubtitlesModal.hidden || !els.signInModal.hidden || state.learningOpen) return;
+    if (els.playerView.hidden) return;
     if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) && e.target.type !== "range") return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const handler = KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const handler = KEYS[key];
     if (!handler) return;
     e.preventDefault();
     handler();
     showControls();
   });
 
-  // Settings
-  els.settingsBtn.addEventListener("click", () => {
-    els.translationProviderSelect.value = state.settings.provider || "gtx";
-    els.apiKeyInput.value = state.settings.apiKey || "";
-    els.apiKeyGroup.hidden = ["gtx", "mymemory"].includes(els.translationProviderSelect.value);
-    els.settingsModal.hidden = false;
+  // Settings modal
+  els.translationProviderSelect.addEventListener("change", syncSettingsProviderVisibility);
+  els.contextProviderSelect.addEventListener("change", syncSettingsProviderVisibility);
+  els.closeSettingsBtn.addEventListener("click", closeSettings);
+  els.settingsModal.addEventListener("click", (e) => { if (e.target === els.settingsModal) closeSettings(); });
+  els.subtitleScaleRange.addEventListener("input", () => {
+    applySubtitleScale(Number(els.subtitleScaleRange.value));
   });
-  els.translationProviderSelect.addEventListener("change", () => {
-    els.apiKeyGroup.hidden = ["gtx", "mymemory"].includes(els.translationProviderSelect.value);
+  els.resetContextPromptBtn.addEventListener("click", () => {
+    els.contextPromptInput.value = DEFAULT_CONTEXT_PROMPT;
   });
-  els.closeSettingsBtn.addEventListener("click", () => { els.settingsModal.hidden = true; });
   els.syncMinusBtn.addEventListener("click", () => setSyncOffset(state.syncOffsetMs - 100));
   els.syncPlusBtn.addEventListener("click", () => setSyncOffset(state.syncOffsetMs + 100));
-  els.saveSettingsBtn.addEventListener("click", () => {
-    state.settings = { provider: els.translationProviderSelect.value, apiKey: els.apiKeyInput.value.trim() };
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
+  els.syncResetBtn.addEventListener("click", () => setSyncOffset(0));
+  els.retranslateBtn.addEventListener("click", () => {
+    clearTranslationCache();
     state.cueTransCache.clear();
-    els.settingsModal.hidden = true;
-    renderActiveCue(true);
+    state.translatingIds.clear();
+    for (const el of els.transcriptList.querySelectorAll(".cue-trans")) el.remove();
+    if (state.translate) renderActiveCue(true);
+    osd("Retranslating subtitles…");
   });
+  els.saveSettingsBtn.addEventListener("click", () => {
+    state.settings = {
+      provider: els.translationProviderSelect.value,
+      apiKey: els.apiKeyInput.value.trim(),
+      openaiBaseUrl: els.openaiBaseUrlInput.value.trim() || "https://api.openai.com/v1",
+      openaiModel: els.openaiModelInput.value.trim() || "gpt-4o-mini",
+      contextProvider: els.contextProviderSelect.value,
+      contextPrompt: els.contextPromptInput.value.trim() || DEFAULT_CONTEXT_PROMPT,
+      openSubtitlesApiKey: els.openSubtitlesApiKeyInput.value.trim(),
+      googleClientId: els.googleClientIdInput.value.trim(),
+      backupSchedule: els.backupScheduleSelect.value || "off"
+    };
+    prefs.autoPlayWordAudio = Boolean(els.autoPlayWordAudioCheck.checked);
+    prefs.subtitleScale = Number(els.subtitleScaleRange.value) || 1;
+    saveSettings();
+    savePrefs();
+    state.cueTransCache.clear();
+    state.translatingIds.clear();
+    closeSettings();
+    if (state.translate) renderActiveCue(true);
+    checkScheduledBackup();
+  });
+
+  // OpenSubtitles modal
+  els.closeOpenSubsBtn.addEventListener("click", closeOpenSubtitlesModal);
+  els.openSubtitlesModal.addEventListener("click", (e) => { if (e.target === els.openSubtitlesModal) closeOpenSubtitlesModal(); });
+  els.openSubsForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runOpenSubtitlesSearch();
+  });
+
+  // Google Sign-In & Backup controls
+  els.googleSignInBtn.addEventListener("click", () => handleGoogleSignIn(false));
+  els.googleSignOutBtn.addEventListener("click", () => {
+    signOutGoogle();
+    syncGoogleBackupUi();
+    els.backupArchivesList.hidden = true;
+    setBackupStatus("Signed out.");
+  });
+  els.backupNowBtn.addEventListener("click", () => runBackupNow(true));
+  els.refreshBackupsBtn.addEventListener("click", () => refreshDriveArchives(true));
+  els.closeSignInBtn.addEventListener("click", closeSignInModal);
+  els.cancelSignInBtn.addEventListener("click", closeSignInModal);
+  els.signInModal.addEventListener("click", (e) => { if (e.target === els.signInModal) closeSignInModal(); });
+  els.confirmSignInBtn.addEventListener("click", () => handleGoogleSignIn(true));
+
+  // Shortcuts modal
+  els.closeShortcutsBtn.addEventListener("click", toggleShortcuts);
+  els.shortcutsModal.addEventListener("click", (e) => { if (e.target === els.shortcutsModal) toggleShortcuts(); });
+
+  // Refit subtitle panel on resize
+  window.addEventListener("resize", () => requestAnimationFrame(fitSubtitlePanel));
 }
 
 async function init() {
   initLanguageSelectors();
   bindEvents();
+  applySubtitleScale(prefs.subtitleScale);
+  setSyncOffset(state.syncOffsetMs, false);
   setLayout(prefs.layout);
-  setTranslate(false);
-  els.videoUrlInput.value = prefs.lastUrl || "";
+  setTranslate(state.translate);
+  renderRecentList();
   requestAnimationFrame(tick);
+  checkScheduledBackup();
+  setInterval(checkScheduledBackup, 15 * 60 * 1000);
 
   state.swReady = await initServiceWorker(bridge);
   els.swBadge.classList.toggle("is-ok", state.swReady);
