@@ -109,14 +109,28 @@ async function fetchWithProgress(url, { fetchFn, signal, onProgress } = {}) {
 }
 
 // Downloads one language on demand. Returns { meta, dbBlob } — caller stores it.
-export async function downloadOfflineDictionary(lang, { fetchFn = fetch, signal, onProgress } = {}) {
+// The pack files live in GitHub releases, which send no CORS header, so a plain
+// browser fetch is blocked. When the companion extension is connected the caller
+// passes prepareDownload (bridge.prepare), which lets this page read the download
+// host first. Without it the download fails with a plain message, not "Failed to fetch".
+export async function downloadOfflineDictionary(lang, { fetchFn = fetch, signal, onProgress, prepareDownload } = {}) {
   const code = normalizeDictLang(lang);
   if (!isOfflineDictionaryLanguage(code)) throw new Error("No offline dictionary for that language yet.");
   const latestRes = await fetchFn(latestUrlFor(code), { signal });
   if (!latestRes.ok) throw new Error("Could not check the dictionary download. Try again when online.");
   const latest = await latestRes.json();
   if (!latest?.downloadUrl || !latest?.sha256) throw new Error("Dictionary download information was incomplete.");
-  const buffer = await fetchWithProgress(latest.downloadUrl, { fetchFn, signal, onProgress });
+  if (prepareDownload) await prepareDownload(latest.downloadUrl).catch(() => {});
+  let buffer;
+  try {
+    buffer = await fetchWithProgress(latest.downloadUrl, { fetchFn, signal, onProgress });
+  } catch (err) {
+    if (err?.name === "AbortError") throw err;
+    if (!prepareDownload) {
+      throw new Error("Your browser blocked this download. Connect the LangPlayer extension (home screen), then try again. Online meanings still work.");
+    }
+    throw err;
+  }
   const hash = await sha256Hex(buffer);
   if (hash.toLowerCase() !== String(latest.sha256).toLowerCase()) {
     throw new Error("The download did not match its checksum, so it was not kept.");

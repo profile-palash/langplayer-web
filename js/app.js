@@ -2050,6 +2050,9 @@ async function downloadChosenOfflineDict() {
   els.offlineDictRemoveBtn.disabled = true;
   try {
     const { meta, dbBlob } = await downloadOfflineDictionary(code, {
+      // GitHub release downloads send no CORS header; the extension lets this
+      // page read that host. Without it, a plain message explains the block.
+      prepareDownload: bridge.available ? (url) => bridge.prepare(url) : null,
       onProgress: (ratio) => {
         if (typeof ratio === "number") els.offlineDictProgress.value = Math.round(ratio * 100);
       }
