@@ -258,6 +258,16 @@
                 <label class="checkbox-row"><input id="hoverDictCheck" type="checkbox" /><span>Hover a word to see its meaning instantly</span></label>
                 <label class="checkbox-row"><input id="autoPlayWordAudioCheck" type="checkbox" /><span>Play pronunciation when clicking a word</span></label>
                 <p class="hint-text">Clicking a word always opens the full dictionary.</p>
+                <div class="field-group">
+                  <div class="field-label-row"><label for="offlineDictSelect">Offline dictionary</label><span id="offlineDictStatus" class="sync-val">Not downloaded</span></div>
+                  <div class="field-row">
+                    <select id="offlineDictSelect" class="select-input"></select>
+                    <button id="offlineDictDownloadBtn" class="mini-btn" type="button">Download</button>
+                    <button id="offlineDictRemoveBtn" class="mini-btn" type="button" hidden>Remove</button>
+                  </div>
+                  <progress id="offlineDictProgress" class="dict-progress" max="100" value="0" hidden></progress>
+                  <p class="hint-text" id="offlineDictHint">Choose a language and download its dictionary once. Word meanings then work without internet, kept in this browser. Nothing downloads until you ask.</p>
+                </div>
               </section>
 
               <section class="settings-section" data-section="subtitles">
