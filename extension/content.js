@@ -22,6 +22,11 @@
       return;
     }
 
+    if (msg.type === "BRIDGE_HISTORY_SYNC") {
+      chrome.runtime.sendMessage({ type: msg.type, history: msg.history, sentAt: msg.sentAt });
+      return;
+    }
+
     if (msg.type === "BRIDGE_PREPARE" || msg.type === "BRIDGE_FETCH_TEXT") {
       chrome.runtime.sendMessage({ type: msg.type, url: msg.url }, (res) => {
         reply(msg, { ok: Boolean(res?.ok), data: res?.data, error: res?.error || chrome.runtime.lastError?.message });

@@ -477,6 +477,16 @@ function basenameOf(nameOrUrl) {
   }
 }
 
+// Keep the companion extension popup's watch history in step (local only).
+function syncHistoryToExtension() {
+  try {
+    window.postMessage({
+      __lrStandaloneApp: true, type: "BRIDGE_HISTORY_SYNC",
+      history: prefs.history, sentAt: new Date().toISOString()
+    }, "*");
+  } catch {}
+}
+
 function addHistory({ label, url = "", type = "web", source = "Web" }) {
   const cleanLabel = type === "source" ? String(label || "Video") : basenameOf(label || url);
   const next = prefs.history.filter((item) => {
@@ -486,6 +496,7 @@ function addHistory({ label, url = "", type = "web", source = "Web" }) {
   next.unshift({ label: cleanLabel, url: url || "", type, source, addedAt: new Date().toISOString() });
   prefs.history = next.slice(0, MAX_HISTORY);
   savePrefs();
+  syncHistoryToExtension();
 }
 
 function renderHistory() {
@@ -531,6 +542,7 @@ function renderHistory() {
     remove.addEventListener("click", () => {
       prefs.history = prefs.history.filter((h) => h !== item);
       savePrefs();
+      syncHistoryToExtension();
       renderHistory();
     });
     row.append(play, label, pill, remove);
@@ -2594,6 +2606,7 @@ function bindEvents() {
   els.clearHistoryBtn.addEventListener("click", () => {
     prefs.history = [];
     savePrefs();
+    syncHistoryToExtension();
     renderHistory();
   });
   els.playTabBtn.addEventListener("click", () => {
@@ -3078,6 +3091,14 @@ async function init() {
   els.swBadgeText.textContent = state.swReady
     ? "Stream engine: ready"
     : window.isSecureContext ? "Stream engine: unavailable (reload once)" : "Stream engine: needs https or localhost";
+
+  syncHistoryToExtension();
+  // A link handed over by the companion extension popup: ?url=<video link>
+  const handedOver = new URLSearchParams(window.location.search).get("url") || "";
+  if (/^https?:\/\//i.test(handedOver.trim())) {
+    window.history.replaceState(null, "", window.location.pathname);
+    openUrl(handedOver.trim());
+  }
 }
 
 init();

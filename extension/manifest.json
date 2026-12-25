@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
   "name": "LangPlayer Stream Bridge",
-  "version": "2.2.0",
-  "description": "Optional companion for LangPlayer: lets it read video links and subtitles your browser would otherwise block.",
+  "version": "2.3.0",
+  "description": "Optional companion for LangPlayer: play a video link, see watch history, and read subtitles your browser would otherwise block.",
   "permissions": [
-    "declarativeNetRequestWithHostAccess"
+    "declarativeNetRequestWithHostAccess",
+    "storage",
+    "activeTab"
   ],
   "host_permissions": [
     "<all_urls>"

@@ -5,6 +5,8 @@
 //                     including requests made by the app's own service worker; return size/name.
 //  BRIDGE_FETCH_RANGE fetch bytes for the app when it can't (e.g. app on https, media on http).
 //  BRIDGE_FETCH_TEXT  fetch a subtitle file.
+//  BRIDGE_HISTORY_SYNC watch-history snapshot from the LangPlayer page, kept in
+//                      chrome.storage.local for the popup (never sent anywhere).
 
 function uint8ToBase64(bytes) {
   const CHUNK = 0x8000;
@@ -114,9 +116,52 @@ async function fetchRange(url, start, end) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
+
+const HISTORY_KEY = "langplayerHistory";
+const MAX_HISTORY = 50;
+
+function cleanHistoryItem(item) {
+  if (!item || typeof item !== "object") return null;
+  let url = "";
+  try {
+    const u = new URL(String(item.url || "").trim());
+    if (u.protocol === "http:" || u.protocol === "https:") url = u.href;
+  } catch {}
+  const label = String(item.label || "").trim();
+  if (!label) return null;
+  return {
+    label,
+    url,
+    type: item.type || (url ? "web" : "local"),
+    source: item.source || (url ? "Web" : "Local"),
+    addedAt: item.addedAt || new Date().toISOString()
+  };
+}
+
+async function syncHistory(incoming, sentAt) {
+  const next = (Array.isArray(incoming) ? incoming : []).map(cleanHistoryItem).filter(Boolean);
+  const data = await chrome.storage.local.get(HISTORY_KEY);
+  const existing = (Array.isArray(data[HISTORY_KEY]) ? data[HISTORY_KEY] : [])
+    .map(cleanHistoryItem).filter(Boolean);
+  const key = (h) => (h.url ? `url:${h.url}` : `label:${h.type}:${h.label}`);
+  const seen = new Set(next.map(key));
+  // Keep popup-added entries the page has not seen yet; older missing ones were deleted there.
+  const sentMs = Date.parse(sentAt || "") || Date.now();
+  for (const item of existing) {
+    if (!seen.has(key(item)) && Date.parse(item.addedAt || "") > sentMs) next.push(item);
+  }
+  next.sort((a, b) => String(b.addedAt).localeCompare(String(a.addedAt)));
+  await chrome.storage.local.set({ [HISTORY_KEY]: next.slice(0, MAX_HISTORY) });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (!msg || typeof msg !== "object") return false;
   const origin = sender.origin || (sender.url ? new URL(sender.url).origin : "");
+
+  if (msg.type === "BRIDGE_HISTORY_SYNC") {
+    syncHistory(msg.history, msg.sentAt).catch(() => {});
+    return false;
+  }
 
   if (msg.type === "BRIDGE_PREPARE") {
     prepare(msg.url, origin)
