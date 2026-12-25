@@ -27,6 +27,17 @@ import { createLearningController } from "./learning.js";
 import { suggestOpenSubtitlesQuery, searchOpenSubtitles, downloadOpenSubtitle } from "./opensubtitles.js";
 import { parseSourceUrl, fetchSourceCaptions, QUALITY_OPTIONS, pickQuality } from "./source.js";
 import {
+  OFFLINE_DICTIONARIES,
+  normalizeDictLang,
+  isOfflineDictionaryLanguage,
+  offlineDictionaryName,
+  downloadOfflineDictionary,
+  saveOfflineDictionary,
+  listOfflineDictionaries,
+  removeOfflineDictionary,
+  lookupOfflineDictionary
+} from "./offline-dictionary.js";
+import {
   getGoogleAuthState,
   signInWithGoogle,
   signOutGoogle,
@@ -187,6 +198,12 @@ const els = {
   themeSelect: $("themeSelect"),
   translateCheck: $("translateCheck"),
   hoverDictCheck: $("hoverDictCheck"),
+  offlineDictSelect: $("offlineDictSelect"),
+  offlineDictStatus: $("offlineDictStatus"),
+  offlineDictDownloadBtn: $("offlineDictDownloadBtn"),
+  offlineDictRemoveBtn: $("offlineDictRemoveBtn"),
+  offlineDictProgress: $("offlineDictProgress"),
+  offlineDictHint: $("offlineDictHint"),
   qualitySelect: $("qualitySelect"),
   makeSubtitlesBtn: $("makeSubtitlesBtn"),
   versionLabel: $("versionLabel"),
@@ -241,6 +258,7 @@ const DEFAULT_PREFS = {
   autoPlayWordAudio: false,
   theme: "light",
   hoverDictionary: true,
+  offlineDictLang: "",
   quality: 720,
   gameFontScale: 1,
   history: [],
@@ -1750,6 +1768,13 @@ function toggleFullscreen() {
   else els.videoCard.requestFullscreen?.();
 }
 
+// Offline dictionary first (built in, downloaded on demand), online fallback.
+async function lookupWord(word, lang) {
+  const offline = await lookupOfflineDictionary(word, lang);
+  if (offline?.entries?.length) return offline;
+  return lookupDictionary(word, lang);
+}
+
 // ── Dictionary Popup ────────────────────────────────────────────────────────
 function getFiveLineContext(cueIdx) {
   const idx = cueIdx >= 0 ? cueIdx : state.activeCueIndex;
@@ -1870,7 +1895,7 @@ async function showDictionary(word, rect, cueIndex = -1, { fromLearning = false 
       placeDictPopup(rect);
     });
 
-lookupDictionary(word, prefs.studyLang)
+lookupWord(word, prefs.studyLang)
     .catch(() => ({ phonetic: "", audioUrl: "", entries: [] }))
     .then((dict) => {
       if (state.dict.seq !== seq) return;
@@ -1977,6 +2002,83 @@ function syncSettingsProviderVisibility() {
 
 function setSettingsTab() { els.settingsAllPane.hidden = false; }
 
+// ── Offline dictionary (built in, on demand) ────────────────────────────────
+let offlineDictBusy = false;
+
+async function syncOfflineDictUi() {
+  if (!els.offlineDictSelect.options.length) {
+    for (const [code, name] of OFFLINE_DICTIONARIES) {
+      els.offlineDictSelect.add(new Option(name, code));
+    }
+  }
+  const chosen = normalizeDictLang(prefs.offlineDictLang)
+    || (isOfflineDictionaryLanguage(prefs.studyLang) ? normalizeDictLang(prefs.studyLang) : "en");
+  els.offlineDictSelect.value = chosen;
+  const installed = await listOfflineDictionaries().catch(() => []);
+  const mine = installed.find((d) => d.code === chosen);
+  const others = installed.filter((d) => d.code !== chosen);
+  els.offlineDictStatus.textContent = mine ? "Downloaded ✓" : "Not downloaded";
+  els.offlineDictDownloadBtn.textContent = mine ? "Update" : "Download";
+  els.offlineDictDownloadBtn.disabled = offlineDictBusy;
+  els.offlineDictRemoveBtn.hidden = !mine;
+  els.offlineDictRemoveBtn.disabled = offlineDictBusy;
+  els.offlineDictSelect.disabled = offlineDictBusy;
+  const parts = [];
+  if (mine) {
+    parts.push(`${offlineDictionaryName(chosen)} dictionary is kept in this browser${mine.entryCount ? ` (${mine.entryCount.toLocaleString()} words)` : ""} and works without internet.`);
+  } else {
+    parts.push(`Download the ${offlineDictionaryName(chosen)} dictionary once and word meanings work without internet. Nothing downloads until you ask.`);
+  }
+  if (others.length) parts.push(`Also downloaded: ${others.map((d) => offlineDictionaryName(d.code)).join(", ")}.`);
+  if (isOfflineDictionaryLanguage(prefs.studyLang) && normalizeDictLang(prefs.studyLang) !== chosen) {
+    parts.push(`Your study language is ${offlineDictionaryName(prefs.studyLang)} — download that one for offline meanings while watching.`);
+  }
+  els.offlineDictHint.textContent = parts.join(" ");
+  els.offlineDictHint.classList.remove("is-err");
+}
+
+async function downloadChosenOfflineDict() {
+  if (offlineDictBusy) return;
+  const code = els.offlineDictSelect.value;
+  prefs.offlineDictLang = code;
+  savePrefs();
+  offlineDictBusy = true;
+  els.offlineDictProgress.hidden = false;
+  els.offlineDictProgress.value = 0;
+  els.offlineDictStatus.textContent = "Downloading…";
+  els.offlineDictDownloadBtn.disabled = true;
+  els.offlineDictRemoveBtn.disabled = true;
+  try {
+    const { meta, dbBlob } = await downloadOfflineDictionary(code, {
+      onProgress: (ratio) => {
+        if (typeof ratio === "number") els.offlineDictProgress.value = Math.round(ratio * 100);
+      }
+    });
+    await saveOfflineDictionary(meta, dbBlob);
+    osd(`${offlineDictionaryName(code)} dictionary ready offline`);
+  } catch (err) {
+    els.offlineDictHint.textContent = err?.message || "Download failed. Check your internet and try again.";
+    els.offlineDictHint.classList.add("is-err");
+    els.offlineDictStatus.textContent = "Download failed";
+  } finally {
+    offlineDictBusy = false;
+    els.offlineDictProgress.hidden = true;
+    if (!els.offlineDictHint.classList.contains("is-err")) await syncOfflineDictUi();
+    else {
+      els.offlineDictDownloadBtn.disabled = false;
+      els.offlineDictSelect.disabled = false;
+    }
+  }
+}
+
+async function removeChosenOfflineDict() {
+  if (offlineDictBusy) return;
+  const code = els.offlineDictSelect.value;
+  await removeOfflineDictionary(code).catch(() => {});
+  osd(`${offlineDictionaryName(code)} dictionary removed`);
+  await syncOfflineDictUi();
+}
+
 function openSettings(tab = "all") {
   els.translationProviderSelect.value = state.settings.provider || "gtx";
   els.apiKeyInput.value = state.settings.apiKey || "";
@@ -1994,6 +2096,7 @@ function openSettings(tab = "all") {
   els.themeSelect.value = prefs.theme;
   els.translateCheck.checked = state.translate;
   els.hoverDictCheck.checked = Boolean(prefs.hoverDictionary);
+  syncOfflineDictUi();
   els.qualitySelect.value = String(prefs.quality || 720);
   els.versionLabel.textContent = `Version ${APP_VERSION}`;
   syncGoogleBackupUi();
@@ -2074,7 +2177,7 @@ let hoverDictSeq = 0;
 async function showHoverDict(word, rect) {
   if (!prefs.hoverDictionary) return;
   const seq = ++hoverDictSeq;
-  const result = await lookupDictionary(word, prefs.studyLang).catch(() => null);
+  const result = await lookupWord(word, prefs.studyLang).catch(() => null);
   if (seq !== hoverDictSeq || !result?.entries?.length) return;
   const first = result.entries[0];
   els.hoverDict.textContent = first.defs?.[0] || "";
@@ -2862,6 +2965,13 @@ function bindEvents() {
   els.translationProviderSelect.addEventListener("change", syncSettingsProviderVisibility);
   els.contextProviderSelect.addEventListener("change", syncSettingsProviderVisibility);
   els.closeSettingsBtn.addEventListener("click", closeSettings);
+  els.offlineDictSelect.addEventListener("change", () => {
+    prefs.offlineDictLang = els.offlineDictSelect.value;
+    savePrefs();
+    syncOfflineDictUi();
+  });
+  els.offlineDictDownloadBtn.addEventListener("click", downloadChosenOfflineDict);
+  els.offlineDictRemoveBtn.addEventListener("click", removeChosenOfflineDict);
   els.settingsModal.addEventListener("click", (e) => { if (e.target === els.settingsModal) closeSettings(); });
   els.subtitleScaleRange.addEventListener("input", () => {
     applySubtitleScale(Number(els.subtitleScaleRange.value));

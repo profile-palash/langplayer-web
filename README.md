@@ -17,6 +17,10 @@ practice them in **Practice**.
 - **Watch history** — press **H** or the clock button. Search, replay, remove, clear.
 - **Settings** — Languages, Look, Translation, Word help, Subtitles, Video, Backup, About.
   Everything is built in; there are no add-ons or plugins on the web.
+- **Offline dictionary** — in Settings → Word help, choose a language (English, Spanish,
+  Bangla, Hindi, Urdu, Japanese, German, Chinese, Arabic) and download its dictionary once.
+  It is kept in your browser, word meanings then work without internet, and you can remove
+  it any time. Nothing downloads until you ask.
 - **Make subtitles from speech** — subtitles are made inside your
   browser. The speech model downloads once and is kept by the browser.
 - **Subtitles search** — find subtitles on OpenSubtitles from the subtitles menu.
@@ -82,6 +86,7 @@ A browser cannot do everything the desktop app can:
 node tests/features.test.mjs
 node tests/asr-source.test.mjs
 node tests/practice.test.mjs
+node tests/offline-dictionary.test.mjs
 node tests/mkvtap.test.mjs path/to/video.mkv    # demuxer fed the way Chrome loads ranges
 node tests/mkv-seek.test.mjs path/to/video.mkv  # fallback scanner
 ```
