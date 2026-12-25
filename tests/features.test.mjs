@@ -175,11 +175,11 @@ test("manifest.webmanifest: valid JSON, required PWA fields, and existing icons"
   }
 });
 
-test("sw.js: all SHELL precache assets exist on disk and cache version is langplayer-v8", () => {
+test("sw.js: all SHELL precache assets exist on disk and cache version is langplayer-v9", () => {
   const swPath = path.join(ROOT, "sw.js");
   const swSource = fs.readFileSync(swPath, "utf8");
 
-  assert.match(swSource, /const\s+VERSION\s*=\s*["']langplayer-v8["']/);
+  assert.match(swSource, /const\s+VERSION\s*=\s*["']langplayer-v9["']/);
   assert.match(swSource, /"Cache-Control"\s*:\s*"no-store"/);
 
   const shellMatch = swSource.match(/const\s+SHELL\s*=\s*\[([\s\S]*?)\];/);

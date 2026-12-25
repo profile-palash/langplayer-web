@@ -6,7 +6,7 @@
 //    to the page's subtitle demuxer on the way. The video element stays in charge of buffering and
 //    seeking; subtitles ride along on the same download — the way mpv demuxes one stream.
 
-const VERSION = "langplayer-v8";
+const VERSION = "langplayer-v9";
 const SHELL = [
   "./",
   "index.html",

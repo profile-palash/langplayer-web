@@ -6,60 +6,119 @@
 <style>
   * { box-sizing: border-box; margin: 0; }
   body {
-    width: 320px; padding: 14px;
+    width: 360px; padding: 14px;
     font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
     color: #111;
     background: linear-gradient(145deg, #f4f4f5, #e4e4e7 55%, #d4d4d8);
   }
   .glass {
-    border-radius: 22px; padding: 20px;
+    border-radius: 22px; padding: 18px;
     background: rgba(255,255,255,.55);
     -webkit-backdrop-filter: blur(18px) saturate(1.4);
     backdrop-filter: blur(18px) saturate(1.4);
     box-shadow: 0 12px 32px rgba(0,0,0,.14), inset 0 1px 0 rgba(255,255,255,.8);
   }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   h1 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
   .status {
-    display: inline-flex; align-items: center; gap: 7px; margin-top: 10px;
-    padding: 5px 12px; border-radius: 999px;
-    background: rgba(255,255,255,.65); color: #27272a; font-size: 12.5px; font-weight: 600;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,.9);
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 11px; border-radius: 999px;
+    background: rgba(255,255,255,.65); color: #27272a; font-size: 12px; font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.9); white-space: nowrap;
   }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: #18181b; }
-  p { margin-top: 14px; color: #3f3f46; }
-  ul { margin: 12px 0 0 18px; color: #3f3f46; }
-  li { margin: 4px 0; }
-  button {
-    width: 100%; margin-top: 18px; padding: 11px; border: 0; border-radius: 999px;
-    background: #18181b; color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+  label.section { display: block; margin-top: 16px; font-weight: 650; }
+  .link-row { display: flex; gap: 8px; margin-top: 8px; }
+  input[type="url"], input[type="search"] {
+    min-width: 0; width: 100%; padding: 10px 12px; border: 0; border-radius: 999px;
+    background: rgba(255,255,255,.75); color: inherit; font: inherit; outline: none;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.9);
   }
-  button:hover { background: #27272a; }
+  input:focus { box-shadow: 0 0 0 2px rgba(24,24,27,.55); }
+  button { border: 0; border-radius: 999px; font: inherit; cursor: pointer; }
+  .play {
+    padding: 10px 18px; background: #18181b; color: #fff; font-weight: 650;
+  }
+  .play:hover { background: #27272a; }
+  .ghost {
+    width: 100%; margin-top: 8px; padding: 9px 12px;
+    background: rgba(255,255,255,.6); color: #27272a; font-weight: 600;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ghost:hover { background: rgba(255,255,255,.85); }
+  .error { margin-top: 8px; color: #3f3f46; font-size: 12.5px; }
+  .history-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-top: 18px;
+  }
+  .history-head h2 { font-size: 14px; font-weight: 650; }
+  .clear { background: none; color: #3f3f46; font-size: 12.5px; font-weight: 600; padding: 4px 6px; }
+  .clear:hover { color: #111; }
+  #historySearch { margin-top: 8px; padding: 8px 12px; font-size: 13px; }
+  .history { margin-top: 8px; max-height: 228px; overflow-y: auto; }
+  .row {
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    padding: 7px 8px; border-radius: 14px; text-align: left; background: none; color: inherit;
+  }
+  .row:hover { background: rgba(255,255,255,.65); }
+  .row .go {
+    flex: 0 0 auto; width: 28px; height: 28px; border-radius: 50%;
+    display: grid; place-items: center; background: rgba(255,255,255,.75); font-size: 11px;
+  }
+  .row .label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill {
+    flex: 0 0 auto; padding: 2px 8px; border-radius: 999px;
+    background: rgba(255,255,255,.7); color: #3f3f46; font-size: 11px; font-weight: 600;
+  }
+  .remove {
+    flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%;
+    background: none; color: #71717a; font-size: 15px; line-height: 1;
+  }
+  .remove:hover { background: rgba(255,255,255,.85); color: #111; }
+  .empty { padding: 14px 8px; color: #71717a; text-align: center; }
   .foot { margin-top: 14px; text-align: center; font-size: 11.5px; color: #71717a; }
   @media (prefers-color-scheme: dark) {
     body { color: #fafafa; background: linear-gradient(145deg, #27272a, #18181b 55%, #09090b); }
     .glass { background: rgba(255,255,255,.08); box-shadow: 0 12px 32px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.16); }
-    .status { background: rgba(255,255,255,.12); color: #fafafa; box-shadow: inset 0 1px 0 rgba(255,255,255,.18); }
+    .status, .pill, .row .go { background: rgba(255,255,255,.12); color: #fafafa; }
     .dot { background: #fafafa; }
-    p, ul { color: #d4d4d8; }
-    button { background: #fafafa; color: #18181b; }
-    button:hover { background: #e4e4e7; }
-    .foot { color: #a1a1aa; }
+    input[type="url"], input[type="search"] { background: rgba(255,255,255,.12); }
+    input:focus { box-shadow: 0 0 0 2px rgba(250,250,250,.6); }
+    .play { background: #fafafa; color: #18181b; }
+    .play:hover { background: #e4e4e7; }
+    .ghost { background: rgba(255,255,255,.1); color: #fafafa; }
+    .ghost:hover, .row:hover, .remove:hover { background: rgba(255,255,255,.16); }
+    .error, .clear, .empty, .foot, .remove { color: #a1a1aa; }
+    .clear:hover, .remove:hover { color: #fafafa; }
   }
 </style>
 </head>
 <body>
   <main class="glass">
-    <h1>LangPlayer</h1>
-    <span class="status"><span class="dot"></span>Connected and ready</span>
-    <p>I help LangPlayer read things your browser would otherwise block:</p>
-    <ul>
-      <li>Video links and their subtitles</li>
-      <li>Subtitle search downloads</li>
-      <li>Offline dictionary downloads</li>
-      <li>Translation services</li>
-    </ul>
-    <button id="open" type="button">Open LangPlayer</button>
-    <div class="foot">Free · No account · Works only for LangPlayer</div>
+    <div class="head">
+      <h1>LangPlayer</h1>
+      <span class="status"><span class="dot"></span>Connected</span>
+    </div>
+
+    <form id="linkForm">
+      <label class="section" for="videoUrl">Paste a video link</label>
+      <div class="link-row">
+        <input id="videoUrl" type="url" placeholder="https://…" autocomplete="off" spellcheck="false">
+        <button class="play" type="submit">Play</button>
+      </div>
+      <button id="currentTab" class="ghost" type="button" hidden></button>
+      <p id="error" class="error" hidden></p>
+    </form>
+
+    <div class="history-head">
+      <h2>Watch history</h2>
+      <button id="clearHistory" class="clear" type="button">Clear all</button>
+    </div>
+    <input id="historySearch" type="search" placeholder="Search history…" autocomplete="off">
+    <div id="historyList" class="history"></div>
+
+    <button id="open" class="ghost" type="button">Open LangPlayer</button>
+    <div class="foot">Free · No account · History stays in your browser</div>
   </main>
   <script src="popup.js"></script>
 </body>

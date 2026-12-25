@@ -42,7 +42,8 @@ Opening `index.html` as a `file://` page doesn't work.
 ## Companion extension (some links)
 
 Some servers don't let web pages read their files. The optional extension in `extension/`
-grants that access for the LangPlayer tab only:
+grants that access for the LangPlayer tab only. Its popup also accepts a video link
+(paste one, or play the current tab) and shows your watch history, kept in your browser:
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Choose **Load unpacked** and pick the `extension/` folder. If an older version is installed,
@@ -87,6 +88,7 @@ node tests/features.test.mjs
 node tests/asr-source.test.mjs
 node tests/practice.test.mjs
 node tests/offline-dictionary.test.mjs
+node tests/extension.test.mjs
 node tests/mkvtap.test.mjs path/to/video.mkv    # demuxer fed the way Chrome loads ranges
 node tests/mkv-seek.test.mjs path/to/video.mkv  # fallback scanner
 ```
