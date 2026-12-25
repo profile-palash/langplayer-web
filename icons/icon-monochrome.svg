@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Single-colour mark for themed icons / notifications. -->
+  <rect x="72" y="104" width="368" height="232" rx="36" fill="none" stroke="#000" stroke-width="26"/>
+  <path d="M222 168 L318 220 L222 272 Z" fill="#000"/>
+  <rect x="112" y="370" width="288" height="26" rx="13" fill="#000"/>
+  <rect x="160" y="414" width="192" height="22" rx="11" fill="#000"/>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Full-bleed background with the artwork inside the maskable safe zone,
+       so Android can crop it to a circle/squircle without cutting the play mark. -->
+  <rect width="512" height="512" fill="#0f1218"/>
+  <rect x="116" y="140" width="280" height="176" rx="28" fill="#1c2230" stroke="#4f8cff" stroke-width="12"/>
+  <path d="M230 188 L306 228 L230 268 Z" fill="#4f8cff"/>
+  <rect x="146" y="344" width="220" height="22" rx="11" fill="#e8ecf4"/>
+  <rect x="182" y="382" width="148" height="19" rx="9.5" fill="#8a94a8"/>
+</svg>

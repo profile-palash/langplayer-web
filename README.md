@@ -25,8 +25,11 @@ practice them in **Practice**.
   browser. The speech model downloads once and is kept by the browser.
 - **Subtitles search** — find subtitles on OpenSubtitles from the subtitles menu.
 - **Backup** — optional Google Drive backup of saved words and settings. No LangPlayer account.
-- **Installable** — add it to your home screen / desktop as an app; the app itself then opens
-  offline.
+- **Installable app** — tap **Install app** on the home screen (or in Settings → About) and
+  LangPlayer sits on your home screen / desktop like a normal app, opens offline, and can be
+  chosen to open video files. On iPhone/iPad use Share → **Add to Home Screen**. Other apps can
+  share a video link to LangPlayer, and the app icon offers Play / Practice / History shortcuts.
+  When a new version is ready, LangPlayer asks before reloading — never in the middle of a video.
 
 ## Run it
 
@@ -89,6 +92,7 @@ node tests/asr-source.test.mjs
 node tests/practice.test.mjs
 node tests/offline-dictionary.test.mjs
 node tests/extension.test.mjs
+node tests/pwa.test.mjs
 node tests/mkvtap.test.mjs path/to/video.mkv    # demuxer fed the way Chrome loads ranges
 node tests/mkv-seek.test.mjs path/to/video.mkv  # fallback scanner
 ```

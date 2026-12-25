@@ -1770,3 +1770,22 @@ body { background: var(--bg); color: var(--text); }
   .settings-nav button { white-space: nowrap; }
   .translate-switch span:first-child { display: none; }
 }
+
+/* ── Installable app (PWA): install button, hint, update notice ── */
+.install-btn { cursor: pointer; font: inherit; color: var(--text); font-weight: 650; }
+.install-btn:hover { background: var(--hover); }
+.install-hint { margin: 10px 0 0; }
+.update-toast {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  z-index: 120; display: flex; align-items: center; gap: 10px;
+  max-width: min(92vw, 520px); padding: 12px 16px; border-radius: 999px;
+  background: var(--glass); color: var(--text); border: 1px solid var(--border);
+  box-shadow: var(--shadow); backdrop-filter: blur(24px) saturate(1.4);
+  font-size: 14px;
+}
+.update-toast[hidden] { display: none; }
+@media (display-mode: standalone), (display-mode: window-controls-overlay) {
+  .topbar { padding-top: env(safe-area-inset-top, 0px); }
+  body { padding-bottom: env(safe-area-inset-bottom, 0px); }
+}
