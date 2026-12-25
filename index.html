@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#12141b" />
+    <meta name="theme-color" content="#f4f4f5" />
     <title>LangPlayer</title>
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
@@ -14,51 +14,44 @@
     <div id="app" class="app-shell">
       <header class="topbar" id="topbar">
         <div class="topbar-left">
-          <button id="homeBtn" class="brand" type="button" title="Home — open another video">
-            <span class="brand-cyan">Lang</span><span class="brand-green">Player</span>
-          </button>
+          <button id="homeBtn" class="brand" type="button" title="Home — open another video">LangPlayer</button>
           <span id="mediaTitle" class="media-title" hidden></span>
         </div>
+        <nav class="play-practice" aria-label="Main">
+          <button id="playTabBtn" class="pp-btn is-active" type="button">Play</button>
+          <button id="practiceTabBtn" class="pp-btn" type="button">Practice</button>
+        </nav>
         <div class="topbar-controls">
-          <label class="lang-pill"><span>Study</span><select id="studyLangSelect"></select></label>
-          <label class="lang-pill"><span>Native</span><select id="nativeLangSelect"></select></label>
-          <button id="translateBtn" class="toggle-btn" type="button" aria-pressed="false" title="Show translations (T)">Translate: OFF</button>
-          <button id="layoutBtn" class="ghost-btn" type="button" title="Switch layout (L)">▣ <span id="layoutLabel">Clean</span></button>
-          <button id="learningBtn" class="ghost-btn" type="button" title="Learning — vocabulary, flashcards &amp; quiz">Learning</button>
-          <button id="shortcutsBtn" class="ghost-btn icon-only" type="button" title="Keyboard shortcuts (? / F1)">?</button>
-          <button id="settingsBtn" class="ghost-btn icon-only" type="button" title="Settings">⚙</button>
+          <label class="translate-switch" title="Translation on/off (T)">
+            <span>Translate</span>
+            <button id="translateBtn" class="switch" type="button" role="switch" aria-checked="false" aria-label="Translate"><span class="switch-knob"></span></button>
+          </label>
+          <button id="layoutBtn" class="ghost-btn" type="button" title="Switch layout (L)">▦ <span id="layoutLabel">Clean</span></button>
+          <button id="historyBtn" class="ghost-btn icon-only" type="button" title="Watch history (H)" aria-label="Watch history">◷</button>
+          <button id="shortcutsBtn" class="ghost-btn icon-only" type="button" title="Keyboard shortcuts (? / F1)" aria-label="Keyboard shortcuts">⌨</button>
+          <button id="settingsBtn" class="ghost-btn icon-only" type="button" title="Settings" aria-label="Settings">⚙</button>
         </div>
       </header>
 
-      <!-- Home -->
+      <!-- Play / home -->
       <main id="homeView" class="home-view">
         <div class="home-card">
-          <h1>Open a video</h1>
-          <p class="muted">Paste a direct link or open a file. Embedded MKV subtitles and audio tracks appear in the player, and every word in a subtitle can be clicked.</p>
           <form id="urlForm" class="url-row">
-            <input id="videoUrlInput" type="url" class="text-input" placeholder="http://server/movie.mkv" spellcheck="false" required />
+            <input id="videoUrlInput" type="url" class="text-input" placeholder="Paste a video link…" spellcheck="false" required />
             <button class="primary-btn" type="submit" id="playUrlBtn">▶ Play</button>
           </form>
           <div class="or"><span>or</span></div>
           <label class="file-drop" id="fileDropZone">
             <input type="file" id="localFileInput" accept="video/*,audio/*,.mkv,.webm,.mp4,.mov,.m4v,.mka,.ts" hidden />
-            <span>📁 Open a file from this computer <small>(or drop it anywhere)</small></span>
+            <span>Open a file from this computer <small>(or drop it anywhere)</small></span>
           </label>
           <div id="homeStatus" class="status-line" hidden></div>
-
-          <section id="recentSection" class="recent-section" hidden>
-            <div class="recent-header">
-              <span class="recent-title">RECENT</span>
-              <button id="clearRecentBtn" class="recent-clear" type="button">Clear</button>
-            </div>
-            <div id="recentList" class="recent-list"></div>
-          </section>
-
           <div class="home-foot">
             <span id="bridgeBadge" class="pill-badge"><span class="dot"></span><span id="bridgeBadgeText">Extension: not detected</span></span>
             <span id="swBadge" class="pill-badge"><span class="dot"></span><span id="swBadgeText">Stream engine: starting…</span></span>
           </div>
         </div>
+        <footer class="app-footer"><span class="copyright"></span></footer>
       </main>
 
       <!-- Player -->
@@ -66,6 +59,7 @@
         <section class="stage-col">
           <div class="video-card" id="videoCard">
             <video id="videoPlayer" playsinline preload="auto"></video>
+            <iframe id="sourceFrame" title="Video" hidden allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
             <div class="osd" id="osd" hidden></div>
             <div class="spinner" id="spinner" hidden></div>
             <div class="sub-overlay" id="subOverlay">
@@ -84,6 +78,7 @@
                 <input id="seekRange" type="range" min="0" max="1000" step="1" value="0" aria-label="Seek" />
               </div>
               <span class="time" id="timeLabel">00:00 / 00:00</span>
+              <button id="qualityBtn" class="c-btn" type="button" title="Quality" hidden>720p</button>
               <button id="subBtn" class="c-btn" type="button" title="Subtitles (J cycles, V hides)">💬 –</button>
               <button id="audioBtn" class="c-btn" type="button" title="Audio track (#)">🔊 –</button>
               <button id="speedBtn" class="c-btn" type="button" title="Playback speed ([ / ], Backspace resets)">1×</button>
@@ -115,6 +110,7 @@
           </div>
           <div class="player-foot">
             <span id="subStatus"></span>
+            <span class="copyright"></span>
             <span id="cacheLabel" title="How far ahead the video is buffered"></span>
           </div>
         </section>
@@ -128,10 +124,11 @@
         </aside>
       </main>
 
-      <!-- Learning -->
+      <!-- Practice -->
       <section id="learningView" class="learning-view" hidden></section>
 
       <input type="file" id="extSubInput" accept=".srt,.vtt,.ass,.ssa" hidden />
+      <div id="hoverDict" class="hover-dict" hidden></div>
 
       <!-- Word popup -->
       <div id="dictPopup" class="dict-popup" hidden>
@@ -158,6 +155,22 @@
         </div>
       </div>
 
+      <!-- Watch history -->
+      <div id="historyModal" class="modal-backdrop" hidden>
+        <div class="modal-card history-card">
+          <div class="modal-header">
+            <h2>Watch history</h2>
+            <button id="closeHistoryBtn" class="dict-close" type="button" title="Close (Esc)">✕</button>
+          </div>
+          <div class="history-tools">
+            <input id="historySearchInput" type="search" class="text-input" placeholder="Search history…" autocomplete="off" />
+            <button id="clearHistoryBtn" class="mini-btn" type="button">Clear all</button>
+          </div>
+          <div id="historyList" class="history-list"></div>
+          <p class="hint-text history-hint">Press H to open or close history</p>
+        </div>
+      </div>
+
       <!-- Settings -->
       <div id="settingsModal" class="modal-backdrop" hidden>
         <div class="modal-card settings-card">
@@ -165,130 +178,195 @@
             <h2>Settings</h2>
             <button id="closeSettingsBtn" class="dict-close" type="button" title="Close (Esc)">✕</button>
           </div>
-          <div class="modal-body">
-            <div class="field-group">
-              <label for="translationProviderSelect">Translation provider</label>
-              <select id="translationProviderSelect" class="select-input full">
-                <option value="gtx">Google Translate (free, no key)</option>
-                <option value="mymemory">MyMemory (free, no key)</option>
-                <option value="gemini">Google Gemini (API key)</option>
-                <option value="openai">OpenAI-compatible (API key)</option>
-                <option value="deepl">DeepL (API key)</option>
-              </select>
-            </div>
-            <div class="field-group" id="apiKeyGroup" hidden>
-              <label for="apiKeyInput">API key (stored only in this browser)</label>
-              <input id="apiKeyInput" type="password" class="text-input" placeholder="Paste your API key…" autocomplete="off" />
-            </div>
-            <div class="field-row" id="openaiGroup" hidden>
-              <div class="field-group">
-                <label for="openaiBaseUrlInput">OpenAI Base URL</label>
-                <input id="openaiBaseUrlInput" type="url" class="text-input" placeholder="https://api.openai.com/v1" spellcheck="false" />
-              </div>
-              <div class="field-group">
-                <label for="openaiModelInput">OpenAI Model</label>
-                <input id="openaiModelInput" type="text" class="text-input" placeholder="gpt-4o-mini" spellcheck="false" />
-              </div>
-            </div>
-
-            <div class="settings-divider"></div>
-
-            <div class="field-group">
-              <label for="contextProviderSelect">Context AI explanation</label>
-              <select id="contextProviderSelect" class="select-input full">
-                <option value="off">Off</option>
-                <option value="gemini">Google Gemini (uses API key above)</option>
-                <option value="openai">OpenAI-compatible (uses API key &amp; endpoint above)</option>
-              </select>
-            </div>
-            <div class="field-group" id="contextPromptGroup">
-              <div class="field-label-row">
-                <label for="contextPromptInput">Context AI prompt template</label>
-                <button id="resetContextPromptBtn" class="mini-btn" type="button">Reset prompt</button>
-              </div>
-              <textarea id="contextPromptInput" class="text-input textarea-input" rows="4" spellcheck="false"></textarea>
-            </div>
-
-            <div class="settings-divider"></div>
-
-            <div class="field-group">
-              <div class="field-label-row">
-                <label for="subtitleScaleRange">Subtitle size</label>
-                <span id="subtitleScaleLabel" class="sync-val">100%</span>
-              </div>
-              <input id="subtitleScaleRange" class="range-input" type="range" min="0.7" max="1.8" step="0.05" value="1" />
-            </div>
-            <label class="checkbox-row">
-              <input id="autoPlayWordAudioCheck" type="checkbox" />
-              <span>Auto-play pronunciation when clicking a word</span>
-            </label>
-            <div class="field-group">
-              <label>Subtitle delay</label>
-              <div class="sync-group">
-                <button id="syncMinusBtn" class="mini-btn" type="button">−0.1s</button>
-                <span id="syncOffsetLabel" class="sync-val">0.0s</span>
-                <button id="syncPlusBtn" class="mini-btn" type="button">+0.1s</button>
-                <button id="syncResetBtn" class="mini-btn" type="button">Reset</button>
-              </div>
-            </div>
-            <div class="field-row">
-              <button id="retranslateBtn" class="mini-btn" type="button">Retranslate subtitles</button>
-            </div>
-
-            <div class="settings-divider"></div>
-
-            <div class="field-group">
-              <label for="openSubtitlesApiKeyInput">OpenSubtitles API key (optional override)</label>
-              <input id="openSubtitlesApiKeyInput" type="password" class="text-input" placeholder="Uses built-in key by default…" autocomplete="off" />
-            </div>
-
-            <div class="settings-divider"></div>
-
-            <div class="field-group">
-              <div class="field-label-row">
-                <label>Google Account &amp; Drive Backup</label>
-                <span id="googleAuthStatus" class="sync-val">Signed out</span>
-              </div>
-              <input id="googleClientIdInput" type="text" class="text-input" placeholder="Google OAuth Web Client ID (…apps.googleusercontent.com)" spellcheck="false" />
-              <div class="field-row">
-                <button id="googleSignInBtn" class="mini-btn" type="button">Sign in with Google</button>
-                <button id="googleSignOutBtn" class="mini-btn" type="button" hidden>Sign out</button>
-              </div>
-              <p id="googleAuthError" class="hint-text is-err" hidden></p>
-            </div>
-
-            <div class="field-group">
-              <div class="field-label-row">
-                <label for="backupScheduleSelect">Drive backup schedule</label>
-                <span id="backupSummaryLabel" class="hint-text">No backups yet</span>
-              </div>
-              <div class="field-row">
-                <select id="backupScheduleSelect" class="select-input">
-                  <option value="off">Off</option>
-                  <option value="hourly">Hourly</option>
-                  <option value="twice_daily">Twice a day</option>
-                  <option value="daily">Daily</option>
-                  <option value="weekly">Weekly</option>
-                </select>
-                <button id="backupNowBtn" class="mini-btn" type="button">Back up now</button>
-                <button id="refreshBackupsBtn" class="mini-btn" type="button">Refresh list</button>
-              </div>
-              <div id="backupStatusText" class="hint-text" hidden></div>
-              <div id="backupArchivesList" class="backup-list" hidden></div>
-            </div>
-
-            <p class="hint-text">
-              Links on servers without CORS (e.g. <code>http://172.16.x.x/…</code>) need the companion extension in
-              <code>extension/</code> (chrome://extensions → Load unpacked). Press <kbd>?</kbd> or <kbd>F1</kbd> for shortcuts.
-            </p>
+          <div class="settings-tabs" role="tablist">
+            <button id="settingsTabAll" class="settings-tab is-active" type="button" role="tab" aria-selected="true">All settings</button>
           </div>
+
+          <div id="settingsAllPane" class="settings-layout">
+            <nav class="settings-nav" aria-label="Settings sections">
+              <button type="button" data-nav="languages" class="is-active">Languages</button>
+              <button type="button" data-nav="look">Look</button>
+              <button type="button" data-nav="translation">Translation</button>
+              <button type="button" data-nav="wordhelp">Word help</button>
+              <button type="button" data-nav="subtitles">Subtitles</button>
+              <button type="button" data-nav="video">Video</button>
+              <button type="button" data-nav="backup">Backup</button>
+              <button type="button" data-nav="about">About</button>
+            </nav>
+            <div class="modal-body settings-body" id="settingsBody">
+              <section class="settings-section" data-section="languages">
+                <h3>Languages</h3>
+                <div class="field-row">
+                  <div class="field-group"><label for="studyLangSelect">Study language</label><select id="studyLangSelect" class="select-input full"></select></div>
+                  <div class="field-group"><label for="nativeLangSelect">Native language</label><select id="nativeLangSelect" class="select-input full"></select></div>
+                </div>
+                <label class="checkbox-row"><input id="translateCheck" type="checkbox" /><span>Show translation under subtitles</span></label>
+              </section>
+
+              <section class="settings-section" data-section="look">
+                <h3>Look</h3>
+                <div class="field-group">
+                  <label for="themeSelect">Theme</label>
+                  <select id="themeSelect" class="select-input full">
+                    <option value="light">Light</option>
+                    <option value="dark">Dark</option>
+                    <option value="system">Same as this device</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <div class="field-label-row"><label for="subtitleScaleRange">Subtitle size</label><span id="subtitleScaleLabel" class="sync-val">100%</span></div>
+                  <input id="subtitleScaleRange" class="range-input" type="range" min="0.7" max="1.8" step="0.05" value="1" />
+                </div>
+              </section>
+
+              <section class="settings-section" data-section="translation">
+                <h3>Translation</h3>
+                <div class="field-group">
+                  <label for="translationProviderSelect">Translation service</label>
+                  <select id="translationProviderSelect" class="select-input full">
+                    <option value="gtx">Google Translate (free, no key)</option>
+                    <option value="mymemory">MyMemory (free, no key)</option>
+                    <option value="gemini">Google Gemini (your key)</option>
+                    <option value="openai">OpenAI-compatible (your key)</option>
+                    <option value="deepl">DeepL (your key)</option>
+                  </select>
+                </div>
+                <div class="field-group" id="apiKeyGroup" hidden>
+                  <label for="apiKeyInput">Your key (kept only in this browser)</label>
+                  <input id="apiKeyInput" type="password" class="text-input" placeholder="Paste your key…" autocomplete="off" />
+                </div>
+                <div class="field-row" id="openaiGroup" hidden>
+                  <div class="field-group"><label for="openaiBaseUrlInput">Service address</label><input id="openaiBaseUrlInput" type="url" class="text-input" placeholder="https://api.openai.com/v1" spellcheck="false" /></div>
+                  <div class="field-group"><label for="openaiModelInput">Model</label><input id="openaiModelInput" type="text" class="text-input" placeholder="gpt-4o-mini" spellcheck="false" /></div>
+                </div>
+                <div class="field-group">
+                  <label for="contextProviderSelect">Extra AI word help (optional)</label>
+                  <select id="contextProviderSelect" class="select-input full">
+                    <option value="off">Off</option>
+                    <option value="gemini">Google Gemini (uses your key above)</option>
+                    <option value="openai">OpenAI-compatible (uses your key above)</option>
+                  </select>
+                </div>
+                <div class="field-group" id="contextPromptGroup">
+                  <div class="field-label-row"><label for="contextPromptInput">Word-help wording</label><button id="resetContextPromptBtn" class="mini-btn" type="button">Reset</button></div>
+                  <textarea id="contextPromptInput" class="text-input textarea-input" rows="4" spellcheck="false"></textarea>
+                </div>
+              </section>
+
+              <section class="settings-section" data-section="wordhelp">
+                <h3>Word help</h3>
+                <label class="checkbox-row"><input id="hoverDictCheck" type="checkbox" /><span>Hover a word to see its meaning instantly</span></label>
+                <label class="checkbox-row"><input id="autoPlayWordAudioCheck" type="checkbox" /><span>Play pronunciation when clicking a word</span></label>
+                <p class="hint-text">Clicking a word always opens the full dictionary.</p>
+              </section>
+
+              <section class="settings-section" data-section="subtitles">
+                <h3>Subtitles</h3>
+                <div class="field-group">
+                  <label>Subtitle timing</label>
+                  <div class="sync-group">
+                    <button id="syncMinusBtn" class="mini-btn" type="button">−0.1s</button>
+                    <span id="syncOffsetLabel" class="sync-val">0.0s</span>
+                    <button id="syncPlusBtn" class="mini-btn" type="button">+0.1s</button>
+                    <button id="syncResetBtn" class="mini-btn" type="button">Reset</button>
+                  </div>
+                </div>
+                <div class="field-row">
+                  <button id="retranslateBtn" class="mini-btn" type="button">Translate again</button>
+                  <button id="makeSubtitlesBtn" class="mini-btn" type="button">Make subtitles from speech…</button>
+                </div>
+                <div class="field-group">
+                  <label for="openSubtitlesApiKeyInput">OpenSubtitles key (optional)</label>
+                  <input id="openSubtitlesApiKeyInput" type="password" class="text-input" placeholder="Leave empty to use the built-in key" autocomplete="off" />
+                </div>
+              </section>
+
+              <section class="settings-section" data-section="video">
+                <h3>Video</h3>
+                <div class="field-group">
+                  <label for="qualitySelect">Preferred video quality</label>
+                  <select id="qualitySelect" class="select-input full">
+                    <option value="360">360p</option><option value="480">480p</option>
+                    <option value="720" selected>720p</option><option value="1080">1080p</option>
+                    <option value="1440">1440p</option><option value="2160">2160p</option>
+                  </select>
+                  <p class="hint-text">If that quality is not available, the nearest lower one is used.</p>
+                </div>
+                <p class="hint-text" id="extensionHint">Some links need the free LangPlayer companion extension so the browser can read the video and its subtitles. Load the <code>extension/</code> folder from chrome://extensions → Developer mode → Load unpacked.</p>
+              </section>
+
+              <section class="settings-section" data-section="backup">
+                <h3>Backup</h3>
+                <div class="field-group">
+                  <div class="field-label-row"><label>Google Drive backup</label><span id="googleAuthStatus" class="sync-val">Signed out</span></div>
+                  <input id="googleClientIdInput" type="text" class="text-input" placeholder="Google web sign-in ID (…apps.googleusercontent.com)" spellcheck="false" />
+                  <p class="hint-text">The web version needs a Google web sign-in ID for your site address. It is not a secret and stays in this browser. No LangPlayer account is needed.</p>
+                  <div class="field-row">
+                    <button id="googleSignInBtn" class="mini-btn" type="button">Sign in with Google</button>
+                    <button id="googleSignOutBtn" class="mini-btn" type="button" hidden>Sign out</button>
+                  </div>
+                  <p id="googleAuthError" class="hint-text is-err" hidden></p>
+                </div>
+                <div class="field-group">
+                  <div class="field-label-row"><label for="backupScheduleSelect">Back up automatically</label><span id="backupSummaryLabel" class="hint-text">No backups yet</span></div>
+                  <div class="field-row">
+                    <select id="backupScheduleSelect" class="select-input">
+                      <option value="off">Off</option><option value="hourly">Hourly</option>
+                      <option value="twice_daily">Twice a day</option><option value="daily">Daily</option>
+                      <option value="weekly">Weekly</option>
+                    </select>
+                    <button id="backupNowBtn" class="mini-btn" type="button">Back up now</button>
+                    <button id="refreshBackupsBtn" class="mini-btn" type="button">Refresh list</button>
+                  </div>
+                  <div id="backupStatusText" class="hint-text" hidden></div>
+                  <div id="backupArchivesList" class="backup-list" hidden></div>
+                </div>
+              </section>
+
+              <section class="settings-section" data-section="about">
+                <h3>About</h3>
+                <p class="hint-text">LangPlayer is free to use. No account needed. Your words and settings stay in this browser unless you back them up to Google Drive.</p>
+                <div class="field-row">
+                  <span class="sync-val" id="versionLabel">Version 0.2.0</span>
+                  <button id="checkUpdatesBtn" class="mini-btn" type="button">Check for updates</button>
+                </div>
+                <p class="hint-text" id="updateStatus"></p>
+                <p class="hint-text copyright"></p>
+              </section>
+            </div>
+          </div>
+
+
           <div class="modal-footer">
             <button id="saveSettingsBtn" class="primary-btn" type="button">Save</button>
           </div>
         </div>
       </div>
 
-      <!-- OpenSubtitles Search & Download -->
+      <!-- Make subtitles -->
+      <div id="asrModal" class="modal-backdrop" hidden>
+        <div class="modal-card">
+          <div class="modal-header">
+            <h2>Make subtitles from speech</h2>
+            <button id="closeAsrBtn" class="dict-close" type="button" title="Close (Esc)">✕</button>
+          </div>
+          <div class="modal-body">
+            <p class="hint-text">This runs in your browser. The first time, the speech model downloads and is kept by the browser. Larger models are slower and usually better.</p>
+            <div class="field-row">
+              <div class="field-group"><label for="asrModelSelect">Model</label><select id="asrModelSelect" class="select-input full"></select></div>
+              <div class="field-group"><label for="asrLangSelect">Speech language</label><select id="asrLangSelect" class="select-input full"></select></div>
+            </div>
+            <div id="asrStatus" class="hint-text" hidden></div>
+            <progress id="asrProgress" class="asr-progress" max="100" value="0" hidden></progress>
+          </div>
+          <div class="modal-footer">
+            <button id="cancelAsrBtn" class="mini-btn" type="button">Cancel</button>
+            <button id="startAsrBtn" class="primary-btn" type="button">Start</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- OpenSubtitles -->
       <div id="openSubtitlesModal" class="modal-backdrop" hidden>
         <div class="modal-card opensubs-card">
           <div class="modal-header">
@@ -296,7 +374,7 @@
             <button id="closeOpenSubsBtn" class="dict-close" type="button" title="Close (Esc)">✕</button>
           </div>
           <form id="openSubsForm" class="field-row">
-            <input id="openSubsQueryInput" type="text" class="text-input" placeholder="Movie or TV Show title…" autocomplete="off" />
+            <input id="openSubsQueryInput" type="text" class="text-input" placeholder="Movie or TV show title…" autocomplete="off" />
             <select id="openSubsLangSelect" class="select-input"></select>
             <button id="openSubsSearchBtn" class="primary-btn" type="submit">Search</button>
           </form>
@@ -305,7 +383,7 @@
         </div>
       </div>
 
-      <!-- Sign in with Google prompt -->
+      <!-- Sign in prompt -->
       <div id="signInModal" class="modal-backdrop" hidden>
         <div class="modal-card">
           <div class="modal-header">
@@ -313,12 +391,8 @@
             <button id="closeSignInBtn" class="dict-close" type="button" title="Close (Esc)">✕</button>
           </div>
           <div class="modal-body">
-            <p id="signInPurposeText" class="hint-text">
-              Sign in with Google to back up and restore your vocabulary library and settings in your private Drive appDataFolder.
-            </p>
-            <p class="hint-text">
-              LangPlayer asks only for your email and private app storage in Drive. Nothing is added to your regular Drive files.
-            </p>
+            <p id="signInPurposeText" class="hint-text">Sign in with Google to back up and restore your saved words and settings.</p>
+            <p class="hint-text">LangPlayer asks only for your email and private app storage in Drive. Nothing is added to your regular Drive files.</p>
             <p id="signInModalError" class="hint-text is-err" hidden></p>
           </div>
           <div class="modal-footer">
@@ -328,7 +402,7 @@
         </div>
       </div>
 
-      <!-- Shortcuts overlay -->
+      <!-- Shortcuts -->
       <div id="shortcutsModal" class="modal-backdrop" hidden>
         <div class="modal-card shortcuts-card">
           <div class="modal-header">
@@ -343,30 +417,32 @@
               <div class="shortcut-row"><kbd>↓ / ↑</kbd><span>Back / forward 1 min</span></div>
               <div class="shortcut-row"><kbd>, / .</kbd><span>Frame back / forward</span></div>
               <div class="shortcut-row"><kbd>[ / ]</kbd><span>Slower / faster</span></div>
-              <div class="shortcut-row"><kbd>Backspace</kbd><span>Normal speed (1×)</span></div>
-              <div class="shortcut-row"><kbd>9 / 0</kbd><span>Volume down / up (5%)</span></div>
+              <div class="shortcut-row"><kbd>Backspace</kbd><span>Normal speed</span></div>
+              <div class="shortcut-row"><kbd>9 / 0</kbd><span>Volume down / up</span></div>
               <div class="shortcut-row"><kbd>M</kbd><span>Mute</span></div>
               <div class="shortcut-row"><kbd>F</kbd><span>Fullscreen</span></div>
               <div class="shortcut-row"><kbd>#</kbd><span>Next audio track</span></div>
             </div>
             <div class="shortcuts-col">
               <h3>Study</h3>
-              <div class="shortcut-row"><kbd>A / D</kbd><span>Prev / next subtitle</span></div>
+              <div class="shortcut-row"><kbd>A / D</kbd><span>Previous / next subtitle</span></div>
               <div class="shortcut-row"><kbd>S</kbd><span>Repeat subtitle</span></div>
               <div class="shortcut-row"><kbd>Q</kbd><span>Pause after each subtitle</span></div>
-              <div class="shortcut-row"><kbd>T</kbd><span>Toggle translation</span></div>
+              <div class="shortcut-row"><kbd>T</kbd><span>Translation on/off</span></div>
               <div class="shortcut-row"><kbd>J</kbd><span>Next subtitle track</span></div>
               <div class="shortcut-row"><kbd>V</kbd><span>Show / hide subtitles</span></div>
               <div class="shortcut-row"><kbd>Z / X</kbd><span>Subtitles earlier / later</span></div>
               <div class="shortcut-row"><kbd>L</kbd><span>Next layout</span></div>
-              <div class="shortcut-row"><kbd>Click word</kbd><span>Dictionary &amp; Context AI</span></div>
+              <div class="shortcut-row"><kbd>Click a word</kbd><span>Dictionary</span></div>
+              <div class="shortcut-row"><kbd>G</kbd><span>Save word (dictionary open)</span></div>
             </div>
             <div class="shortcuts-col">
               <h3>App</h3>
-              <div class="shortcut-row"><kbd>? / F1</kbd><span>This shortcuts list</span></div>
-              <div class="shortcut-row"><kbd>Esc</kbd><span>Close popup / overlay</span></div>
-              <div class="shortcut-row"><kbd>Dbl-click</kbd><span>Toggle fullscreen</span></div>
-              <div class="shortcut-row"><kbd>Drop file</kbd><span>Open video or subtitle</span></div>
+              <div class="shortcut-row"><kbd>H</kbd><span>Watch history</span></div>
+              <div class="shortcut-row"><kbd>Ctrl+O</kbd><span>Open file</span></div>
+              <div class="shortcut-row"><kbd>Ctrl+,</kbd><span>Settings</span></div>
+              <div class="shortcut-row"><kbd>? / F1</kbd><span>This list</span></div>
+              <div class="shortcut-row"><kbd>Esc</kbd><span>Close popup</span></div>
             </div>
           </div>
         </div>

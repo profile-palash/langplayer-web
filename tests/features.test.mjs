@@ -161,8 +161,8 @@ test("manifest.webmanifest: valid JSON, required PWA fields, and existing icons"
   assert.ok(manifest.name && typeof manifest.name === "string");
   assert.ok(manifest.short_name && typeof manifest.short_name === "string");
   assert.ok(manifest.description && typeof manifest.description === "string");
-  assert.equal(manifest.background_color, "#12141b");
-  assert.equal(manifest.theme_color, "#12141b");
+  assert.equal(manifest.background_color, "#f4f4f5");
+  assert.equal(manifest.theme_color, "#f4f4f5");
   assert.ok(Array.isArray(manifest.categories) && manifest.categories.length > 0);
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 3);
 
@@ -175,11 +175,11 @@ test("manifest.webmanifest: valid JSON, required PWA fields, and existing icons"
   }
 });
 
-test("sw.js: all SHELL precache assets exist on disk and cache version is langplayer-v5", () => {
+test("sw.js: all SHELL precache assets exist on disk and cache version is langplayer-v7", () => {
   const swPath = path.join(ROOT, "sw.js");
   const swSource = fs.readFileSync(swPath, "utf8");
 
-  assert.match(swSource, /const\s+VERSION\s*=\s*["']langplayer-v5["']/);
+  assert.match(swSource, /const\s+VERSION\s*=\s*["']langplayer-v7["']/);
   assert.match(swSource, /"Cache-Control"\s*:\s*"no-store"/);
 
   const shellMatch = swSource.match(/const\s+SHELL\s*=\s*\[([\s\S]*?)\];/);
