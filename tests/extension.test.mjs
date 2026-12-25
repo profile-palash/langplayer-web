@@ -45,7 +45,7 @@ test("history sync: web app, content script and background agree", () => {
 
 test("web app: opens a handed-over ?url= link and cleans the address", () => {
   const app = read("js/app.js");
-  assert.match(app, /URLSearchParams\(window\.location\.search\)\.get\("url"\)/);
+  assert.match(app, /parseLaunchParams\(window\.location\.search\)/);
   assert.match(app, /replaceState\(null, "", window\.location\.pathname\)/);
-  assert.match(app, /openUrl\(handedOver\.trim\(\)\)/);
+  assert.match(app, /openUrl\(launch\.url\)/);
 });

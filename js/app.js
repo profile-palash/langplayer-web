@@ -39,6 +39,16 @@ import {
   lookupOfflineDictionary
 } from "./offline-dictionary.js";
 import {
+  getInstallState,
+  installHint,
+  onInstallStateChange,
+  onLaunchedFiles,
+  parseLaunchParams,
+  promptInstall,
+  watchForAppUpdate,
+  checkForAppUpdate
+} from "./pwa.js";
+import {
   getGoogleAuthState,
   signInWithGoogle,
   signOutGoogle,
@@ -65,7 +75,7 @@ const PREFS_KEY = "langplayer_prefs_v1";
 const EXT_CUE_ID_BASE = 1e9;
 const TEXT_CUE_ID_BASE = 2e9;
 const MAX_HISTORY = 50;
-const APP_VERSION = "0.2.0";
+const APP_VERSION = "0.2.1";
 const CUE_LEAD_MS = 40;
 const SEEK_GUARD_MS = 250;
 const FRAME_STEP_SEC = 1 / 24;
@@ -102,6 +112,8 @@ const els = {
   bridgeBadgeText: $("bridgeBadgeText"),
   swBadge: $("swBadge"),
   swBadgeText: $("swBadgeText"),
+  installAppBtn: $("installAppBtn"),
+  installHint: $("installHint"),
 
   playerView: $("playerView"),
   videoCard: $("videoCard"),
@@ -210,6 +222,12 @@ const els = {
   versionLabel: $("versionLabel"),
   checkUpdatesBtn: $("checkUpdatesBtn"),
   updateStatus: $("updateStatus"),
+  installStatus: $("installStatus"),
+  installSettingsBtn: $("installSettingsBtn"),
+  installSettingsHint: $("installSettingsHint"),
+  updateToast: $("updateToast"),
+  updateReloadBtn: $("updateReloadBtn"),
+  updateDismissBtn: $("updateDismissBtn"),
   asrModal: $("asrModal"),
   closeAsrBtn: $("closeAsrBtn"),
   asrModelSelect: $("asrModelSelect"),
@@ -2977,9 +2995,12 @@ function bindEvents() {
   els.checkUpdatesBtn.addEventListener("click", async () => {
     els.updateStatus.textContent = "Checking…";
     try {
-      const reg = await navigator.serviceWorker?.getRegistration();
-      if (reg) await reg.update();
-      els.updateStatus.textContent = "You are up to date. Reload the page if an update was just downloaded.";
+      const result = await checkForAppUpdate();
+      els.updateStatus.textContent = result === "update-ready"
+        ? "A new version is ready. Use the Reload button that appears."
+        : result === "up-to-date"
+          ? "You are up to date."
+          : "Updates need the app served over https or localhost.";
     } catch {
       els.updateStatus.textContent = "Could not check right now.";
     }
@@ -3069,6 +3090,58 @@ function bindEvents() {
   window.addEventListener("resize", () => requestAnimationFrame(fitSubtitlePanel));
 }
 
+// ── Installable app (PWA) ───────────────────────────────────────────────────
+function syncInstallUi() {
+  const { installed } = getInstallState();
+  if (els.installAppBtn) els.installAppBtn.hidden = installed;
+  if (els.installSettingsBtn) {
+    els.installSettingsBtn.hidden = installed;
+    els.installSettingsBtn.textContent = "Install app";
+  }
+  if (els.installStatus) {
+    els.installStatus.textContent = installed
+      ? "LangPlayer is installed on this device"
+      : "Install LangPlayer on this device";
+  }
+  if (els.installSettingsHint) els.installSettingsHint.textContent = installHint();
+}
+
+async function handleInstallClick() {
+  const result = await promptInstall();
+  if (result === "installed") {
+    if (els.installHint) els.installHint.hidden = true;
+    syncInstallUi();
+    return;
+  }
+  // No one-tap offer (iPhone, or the browser wants its own menu): say how, plainly.
+  const hint = result === "dismissed"
+    ? "No problem. You can install LangPlayer any time from your browser menu."
+    : installHint();
+  if (els.installHint) {
+    els.installHint.textContent = hint;
+    els.installHint.hidden = false;
+  }
+  if (els.installSettingsHint) els.installSettingsHint.textContent = hint;
+  syncInstallUi();
+}
+
+function initPwaUi() {
+  syncInstallUi();
+  onInstallStateChange(syncInstallUi);
+  els.installAppBtn?.addEventListener("click", handleInstallClick);
+  els.installSettingsBtn?.addEventListener("click", handleInstallClick);
+  els.updateDismissBtn?.addEventListener("click", () => { els.updateToast.hidden = true; });
+  watchForAppUpdate({
+    onUpdateReady: (reload) => {
+      if (!els.updateToast) return;
+      els.updateToast.hidden = false;
+      els.updateReloadBtn.onclick = () => { els.updateToast.hidden = true; reload(); };
+    }
+  });
+  // A video file opened with the installed app (double-click / "Open with").
+  onLaunchedFiles((file) => openFile(file));
+}
+
 async function init() {
   for (const el of document.querySelectorAll(".copyright")) {
     el.textContent = `© ${new Date().getFullYear()} LangPlayer. Md Palash Hossain.`;
@@ -3083,6 +3156,7 @@ async function init() {
   setLayout(prefs.layout);
   setTranslate(state.translate);
   requestAnimationFrame(tick);
+  initPwaUi(); // install button must not wait for the stream engine
   checkScheduledBackup();
   setInterval(checkScheduledBackup, 15 * 60 * 1000);
 
@@ -3093,11 +3167,18 @@ async function init() {
     : window.isSecureContext ? "Stream engine: unavailable (reload once)" : "Stream engine: needs https or localhost";
 
   syncHistoryToExtension();
-  // A link handed over by the companion extension popup: ?url=<video link>
-  const handedOver = new URLSearchParams(window.location.search).get("url") || "";
-  if (/^https?:\/\//i.test(handedOver.trim())) {
+  // How was the app launched? Extension popup (?url=), app-icon shortcut
+  // (?view=practice|history), or another app sharing a video link here.
+  const launch = parseLaunchParams(window.location.search);
+  if (launch.url || launch.view) {
     window.history.replaceState(null, "", window.location.pathname);
-    openUrl(handedOver.trim());
+  }
+  if (/^https?:\/\//i.test(launch.url)) {
+    openUrl(launch.url);
+  } else if (launch.view === "practice") {
+    openLearning();
+  } else if (launch.view === "history") {
+    openHistory();
   }
 }
 

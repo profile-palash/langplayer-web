@@ -6,7 +6,7 @@
 //    to the page's subtitle demuxer on the way. The video element stays in charge of buffering and
 //    seeking; subtitles ride along on the same download — the way mpv demuxes one stream.
 
-const VERSION = "langplayer-v9";
+const VERSION = "langplayer-v10";
 const SHELL = [
   "./",
   "index.html",
@@ -18,14 +18,17 @@ const SHELL = [
   "js/mkv.js",
   "js/subtitles.js",
   "js/translate.js",
-  "./js/wordstore.js",
-  "./js/learning.js",
-  "./js/opensubtitles.js",
-  "./js/google.js",
+  "js/wordstore.js",
+  "js/learning.js",
+  "js/opensubtitles.js",
+  "js/google.js",
   "js/asr.js",
   "js/source.js",
   "js/offline-dictionary.js",
+  "js/pwa.js",
   "icons/icon.svg",
+  "icons/icon-maskable.svg",
+  "icons/icon-monochrome.svg",
   "icons/icon-192.png",
   "icons/icon-512.png"
 ];
@@ -45,18 +48,23 @@ self.addEventListener("install", (event) => {
       }
     });
   })());
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     for (const key of await caches.keys()) if (key !== VERSION) await caches.delete(key);
+    if (self.registration.navigationPreload) {
+      await self.registration.navigationPreload.enable().catch(() => {});
+    }
     await self.clients.claim();
   })());
 });
 
 // The page pings every ~20 s while a video is open; receiving events keeps this worker alive.
-self.addEventListener("message", () => {});
+// SKIP_WAITING comes from the page's "new version ready — Reload" notice.
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") self.skipWaiting();
+});
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
@@ -65,12 +73,14 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(serveStream(event, url));
     return;
   }
-  if (event.request.method === "GET") event.respondWith(networkFirst(event.request));
+  if (event.request.method === "GET") event.respondWith(networkFirst(event));
 });
 
-async function networkFirst(req) {
+async function networkFirst(event) {
+  const req = event.request;
   try {
-    const res = await fetch(req, { cache: "no-cache" });
+    const preload = event.preloadResponse ? await event.preloadResponse : null;
+    const res = preload || await fetch(req, { cache: "no-cache" });
     if (res.ok && res.type === "basic") {
       const copy = res.clone();
       caches.open(VERSION).then((c) => c.put(req, copy)).catch(() => {});

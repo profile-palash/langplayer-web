@@ -2,16 +2,139 @@
   "id": "./",
   "name": "LangPlayer",
   "short_name": "LangPlayer",
-  "description": "Learn languages with movies: subtitles, translation, dictionary and practice. Free, no account.",
+  "description": "Learn languages with movies: subtitles in two languages, click any word for its meaning, save words and practice. Free, no account.",
+  "lang": "en",
+  "dir": "ltr",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "display_override": [
+    "window-controls-overlay",
+    "standalone",
+    "minimal-ui"
+  ],
+  "orientation": "any",
   "background_color": "#f4f4f5",
   "theme_color": "#f4f4f5",
-  "categories": ["education", "utilities"],
+  "categories": [
+    "education",
+    "entertainment",
+    "utilities"
+  ],
+  "prefer_related_applications": false,
+  "launch_handler": {
+    "client_mode": [
+      "focus-existing",
+      "auto"
+    ]
+  },
   "icons": [
-    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" },
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    },
+    {
+      "src": "icons/icon-monochrome.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "monochrome"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Play a video",
+      "short_name": "Play",
+      "description": "Open LangPlayer ready to play a video",
+      "url": "./?view=play",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Practice saved words",
+      "short_name": "Practice",
+      "description": "Match Game, Context Recall, Word List and Stats",
+      "url": "./?view=practice",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Watch history",
+      "short_name": "History",
+      "description": "Videos you watched before",
+      "url": "./?view=history",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
+  "share_target": {
+    "action": "./",
+    "method": "GET",
+    "enctype": "application/x-www-form-urlencoded",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url"
+    }
+  },
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "video/*": [
+          ".mp4",
+          ".m4v",
+          ".mov",
+          ".webm",
+          ".mkv",
+          ".avi",
+          ".ts",
+          ".ogv"
+        ],
+        "audio/*": [
+          ".mp3",
+          ".m4a",
+          ".ogg",
+          ".wav",
+          ".flac",
+          ".mka"
+        ]
+      },
+      "launch_type": "single-client"
+    }
   ]
 }

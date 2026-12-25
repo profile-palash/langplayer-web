@@ -2,11 +2,20 @@
 <html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Learn languages with movies: subtitles in two languages, click any word for its meaning, save words and practice. Free, no account." />
     <meta name="theme-color" content="#f4f4f5" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="LangPlayer" />
+    <meta name="application-name" content="LangPlayer" />
+    <meta name="msapplication-TileColor" content="#f4f4f5" />
+    <meta name="msapplication-TileImage" content="icons/icon-192.png" />
     <title>LangPlayer</title>
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192" />
     <link rel="apple-touch-icon" href="icons/icon-192.png" />
     <link rel="stylesheet" href="styles.css" />
   </head>
@@ -49,7 +58,9 @@
           <div class="home-foot">
             <span id="bridgeBadge" class="pill-badge"><span class="dot"></span><span id="bridgeBadgeText">Extension: not detected</span></span>
             <span id="swBadge" class="pill-badge"><span class="dot"></span><span id="swBadgeText">Stream engine: starting…</span></span>
+            <button id="installAppBtn" class="pill-badge install-btn" type="button" hidden>⬇ Install app</button>
           </div>
+          <p id="installHint" class="hint-text install-hint" hidden></p>
         </div>
         <footer class="app-footer"><span class="copyright"></span></footer>
       </main>
@@ -337,10 +348,15 @@
                 <h3>About</h3>
                 <p class="hint-text">LangPlayer is free to use. No account needed. Your words and settings stay in this browser unless you back them up to Google Drive.</p>
                 <div class="field-row">
-                  <span class="sync-val" id="versionLabel">Version 0.2.0</span>
+                  <span class="sync-val" id="versionLabel">Version 0.2.1</span>
                   <button id="checkUpdatesBtn" class="mini-btn" type="button">Check for updates</button>
                 </div>
                 <p class="hint-text" id="updateStatus"></p>
+                <div class="field-row">
+                  <span class="sync-val" id="installStatus">Install LangPlayer on this device</span>
+                  <button id="installSettingsBtn" class="mini-btn" type="button">Install app</button>
+                </div>
+                <p class="hint-text" id="installSettingsHint">Installed, LangPlayer opens like an app and works offline. Your words and settings stay in this browser.</p>
                 <p class="hint-text copyright"></p>
               </section>
             </div>
@@ -460,5 +476,10 @@
     </div>
 
     <script type="module" src="js/app.js"></script>
+    <div id="updateToast" class="update-toast" role="status" hidden>
+      <span>A new version of LangPlayer is ready.</span>
+      <button id="updateReloadBtn" class="mini-btn" type="button">Reload</button>
+      <button id="updateDismissBtn" class="mini-btn" type="button" aria-label="Dismiss update notice">Later</button>
+    </div>
   </body>
 </html>
