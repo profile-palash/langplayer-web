@@ -180,7 +180,6 @@
           </div>
           <div class="settings-tabs" role="tablist">
             <button id="settingsTabAll" class="settings-tab is-active" type="button" role="tab" aria-selected="true">All settings</button>
-            <button id="settingsTabAddons" class="settings-tab" type="button" role="tab" aria-selected="false">Add-ons</button>
           </div>
 
           <div id="settingsAllPane" class="settings-layout">
@@ -256,9 +255,9 @@
 
               <section class="settings-section" data-section="wordhelp">
                 <h3>Word help</h3>
-                <label class="checkbox-row"><input id="hoverDictCheck" type="checkbox" /><span>Hover a word to see its meaning instantly (needs an offline dictionary add-on)</span></label>
+                <label class="checkbox-row"><input id="hoverDictCheck" type="checkbox" /><span>Hover a word to see its meaning instantly</span></label>
                 <label class="checkbox-row"><input id="autoPlayWordAudioCheck" type="checkbox" /><span>Play pronunciation when clicking a word</span></label>
-                <p class="hint-text">Clicking a word always opens the full dictionary. Offline dictionaries are in Add-ons.</p>
+                <p class="hint-text">Clicking a word always opens the full dictionary.</p>
               </section>
 
               <section class="settings-section" data-section="subtitles">
@@ -285,7 +284,7 @@
               <section class="settings-section" data-section="video">
                 <h3>Video</h3>
                 <div class="field-group">
-                  <label for="qualitySelect">Preferred quality for video-source add-ons</label>
+                  <label for="qualitySelect">Preferred video quality</label>
                   <select id="qualitySelect" class="select-input full">
                     <option value="360">360p</option><option value="480">480p</option>
                     <option value="720" selected>720p</option><option value="1080">1080p</option>
@@ -337,16 +336,6 @@
             </div>
           </div>
 
-          <div id="settingsAddonsPane" class="addons-pane" hidden>
-            <div class="addons-tools">
-              <input id="addonsSearchInput" type="search" class="text-input" placeholder="Search add-ons…" autocomplete="off" />
-              <button id="installAddonFileBtn" class="mini-btn" type="button">Install from a file…</button>
-              <input type="file" id="addonFileInput" accept=".lpdpack,.json" hidden />
-              <button id="refreshAddonsBtn" class="mini-btn" type="button">Refresh</button>
-            </div>
-            <div id="addonsStatus" class="hint-text" hidden></div>
-            <div id="addonsList" class="addons-list"></div>
-          </div>
 
           <div class="modal-footer">
             <button id="saveSettingsBtn" class="primary-btn" type="button">Save</button>

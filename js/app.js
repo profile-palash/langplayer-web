@@ -25,11 +25,6 @@ import {
 import { saveWord, getAllWords, importLibraryJson } from "./wordstore.js";
 import { createLearningController } from "./learning.js";
 import { suggestOpenSubtitlesQuery, searchOpenSubtitles, downloadOpenSubtitle } from "./opensubtitles.js";
-import {
-  fetchRegistry, groupAddons, searchAddons, getInstalledAddons, setAddonState,
-  removeAddonState, installDictionaryPack, removeDictionaryPack,
-  lookupOfflineDictionary, hasOfflineDictionary
-} from "./addons.js";
 import { parseSourceUrl, fetchSourceCaptions, QUALITY_OPTIONS, pickQuality } from "./source.js";
 import {
   getGoogleAuthState,
@@ -187,9 +182,7 @@ const els = {
   backupArchivesList: $("backupArchivesList"),
   saveSettingsBtn: $("saveSettingsBtn"),
   settingsTabAll: $("settingsTabAll"),
-  settingsTabAddons: $("settingsTabAddons"),
   settingsAllPane: $("settingsAllPane"),
-  settingsAddonsPane: $("settingsAddonsPane"),
   settingsBody: $("settingsBody"),
   themeSelect: $("themeSelect"),
   translateCheck: $("translateCheck"),
@@ -199,12 +192,6 @@ const els = {
   versionLabel: $("versionLabel"),
   checkUpdatesBtn: $("checkUpdatesBtn"),
   updateStatus: $("updateStatus"),
-  addonsSearchInput: $("addonsSearchInput"),
-  installAddonFileBtn: $("installAddonFileBtn"),
-  addonFileInput: $("addonFileInput"),
-  refreshAddonsBtn: $("refreshAddonsBtn"),
-  addonsStatus: $("addonsStatus"),
-  addonsList: $("addonsList"),
   asrModal: $("asrModal"),
   closeAsrBtn: $("closeAsrBtn"),
   asrModelSelect: $("asrModelSelect"),
@@ -320,8 +307,6 @@ const state = {
   source: null, // { id, title, time, duration, paused, rate, muted, quality }
   retryCount: 0,
   retryDropPos: -1,
-  addons: [],
-  addonsLoaded: false,
   asrAbort: null
 };
 
@@ -681,21 +666,7 @@ async function openFile(file) {
   await startMedia({ kind: "local", name: file.name, size: file.size, type: guessType(file.name, file.type), file });
 }
 
-function sourceAddonEnabled() {
-  const installed = getInstalledAddons();
-  return Object.values(installed).some((a) => a?.kind === "source" && a.enabled !== false);
-}
-function speechAddonEnabled() {
-  const installed = getInstalledAddons();
-  return Object.values(installed).some((a) => a?.kind === "speech" && a.enabled !== false);
-}
-
 async function openSourceUrl(url, parsed) {
-  if (!sourceAddonEnabled()) {
-    setStatus(els.homeStatus, "Install the video-source add-on first — opening Add-ons…", "warn");
-    openSettings("addons");
-    return;
-  }
   setStatus(els.homeStatus, "Connecting…");
   let title = "Video";
   let cues = [];
@@ -1899,12 +1870,7 @@ async function showDictionary(word, rect, cueIndex = -1, { fromLearning = false 
       placeDictPopup(rect);
     });
 
-  (async () => {
-    const lang = prefs.studyLang.split("-")[0];
-    const offline = await lookupOfflineDictionary(word, lang).catch(() => null);
-    if (offline?.entries?.length) return offline;
-    return lookupDictionary(word, prefs.studyLang);
-  })()
+lookupDictionary(word, prefs.studyLang)
     .catch(() => ({ phonetic: "", audioUrl: "", entries: [] }))
     .then((dict) => {
       if (state.dict.seq !== seq) return;
@@ -2009,16 +1975,7 @@ function syncSettingsProviderVisibility() {
   els.openaiGroup.hidden = provider !== "openai" && ctx !== "openai";
 }
 
-function setSettingsTab(tab) {
-  const addons = tab === "addons";
-  els.settingsTabAll.classList.toggle("is-active", !addons);
-  els.settingsTabAddons.classList.toggle("is-active", addons);
-  els.settingsTabAll.setAttribute("aria-selected", String(!addons));
-  els.settingsTabAddons.setAttribute("aria-selected", String(addons));
-  els.settingsAllPane.hidden = addons;
-  els.settingsAddonsPane.hidden = !addons;
-  if (addons && !state.addonsLoaded) loadAddons();
-}
+function setSettingsTab() { els.settingsAllPane.hidden = false; }
 
 function openSettings(tab = "all") {
   els.translationProviderSelect.value = state.settings.provider || "gtx";
@@ -2045,188 +2002,8 @@ function openSettings(tab = "all") {
   setSettingsTab(tab);
 }
 
-// ── Add-ons (registry, one-click install) ───────────────────────────────────
-function addonKind(entry) {
-  if (entry.kind === "dictionary") return "dictionary";
-  const blob = `${entry.id} ${entry.name}`.toLowerCase();
-  if (/whisper|speech|subtitle/.test(blob)) return "speech";
-  return "source";
-}
-
-function setAddonsStatus(text, isErr = false) {
-  els.addonsStatus.hidden = !text;
-  els.addonsStatus.textContent = text || "";
-  els.addonsStatus.className = "hint-text" + (isErr ? " is-err" : "");
-}
-
-async function loadAddons(force = false) {
-  setAddonsStatus("Loading add-ons…");
-  try {
-    state.addons = await fetchRegistry();
-    state.addonsLoaded = true;
-    setAddonsStatus("");
-  } catch (err) {
-    if (!force && state.addons.length) setAddonsStatus("");
-    else setAddonsStatus(`Could not load the add-on list. ${err.message || err}`, true);
-  }
-  renderAddons();
-}
-
-function renderAddons() {
-  const installed = getInstalledAddons();
-  const query = els.addonsSearchInput.value || "";
-  const visible = searchAddons(state.addons, query);
-  els.addonsList.innerHTML = "";
-  if (!visible.length) {
-    const empty = document.createElement("div");
-    empty.className = "history-empty";
-    empty.textContent = state.addons.length ? "No add-ons match your search." : "No add-ons loaded yet.";
-    els.addonsList.appendChild(empty);
-    return;
-  }
-  for (const group of groupAddons(visible)) {
-    if (!group.items.length) continue;
-    const heading = document.createElement("h3");
-    heading.className = "addons-group";
-    heading.textContent = group.label;
-    els.addonsList.appendChild(heading);
-    for (const entry of group.items) {
-      const kind = addonKind(entry);
-      const stateFor = installed[entry.id];
-      const row = document.createElement("div");
-      row.className = "addon-row";
-      const main = document.createElement("div");
-      main.className = "addon-main";
-      const title = document.createElement("div");
-      title.className = "addon-title";
-      title.textContent = entry.name;
-      const badge = document.createElement("span");
-      badge.className = "addon-badge";
-      badge.textContent = entry.official ? "Official" : "Community";
-      title.appendChild(badge);
-      const help = document.createElement("div");
-      help.className = "addon-help";
-      help.textContent = [entry.help, entry.author ? `by ${entry.author}` : "",
-        stateFor?.version ? `Installed ${stateFor.version}` : ""].filter(Boolean).join(" · ");
-      main.append(title, help);
-      row.appendChild(main);
-
-      const controls = document.createElement("div");
-      controls.className = "addon-controls";
-      if (stateFor && kind !== "dictionary") {
-        const toggle = document.createElement("button");
-        toggle.type = "button";
-        toggle.className = "switch" + (stateFor.enabled !== false ? " is-on" : "");
-        toggle.setAttribute("role", "switch");
-        toggle.setAttribute("aria-checked", String(stateFor.enabled !== false));
-        toggle.title = stateFor.enabled !== false ? "On" : "Off";
-        toggle.innerHTML = '<span class="switch-knob"></span>';
-        toggle.addEventListener("click", () => {
-          setAddonState(entry.id, { enabled: stateFor.enabled === false });
-          renderAddons();
-        });
-        controls.appendChild(toggle);
-      }
-      const installBtn = document.createElement("button");
-      installBtn.type = "button";
-      installBtn.className = stateFor ? "mini-btn" : "primary-btn addon-install";
-      installBtn.textContent = stateFor ? "Update" : "Install";
-      installBtn.addEventListener("click", () => installAddon(entry, installBtn));
-      controls.appendChild(installBtn);
-      if (stateFor) {
-        const removeBtn = document.createElement("button");
-        removeBtn.type = "button";
-        removeBtn.className = "mini-btn";
-        removeBtn.textContent = "Remove";
-        removeBtn.addEventListener("click", async () => {
-          if (kind === "dictionary") {
-            const lang = stateFor.language || entry.id;
-            await removeDictionaryPack(lang).catch(() => {});
-          }
-          removeAddonState(entry.id);
-          renderAddons();
-        });
-        controls.appendChild(removeBtn);
-      }
-      row.appendChild(controls);
-      els.addonsList.appendChild(row);
-    }
-  }
-}
-
-async function installAddon(entry, btn) {
-  const kind = addonKind(entry);
-  btn.disabled = true;
-  const oldText = btn.textContent;
-  btn.textContent = "Installing…";
-  try {
-    const latest = await (await fetch(entry.latestUrl, { cache: "no-cache" })).json();
-    if (kind === "dictionary") {
-      setAddonsStatus(`Downloading ${entry.name}… this can be large.`);
-      const result = await installDictionaryPack({
-        entry, latest,
-        onProgress: (done, total) => {
-          if (total) setAddonsStatus(`Downloading ${entry.name}… ${Math.round(done / total * 100)}%`);
-        }
-      });
-      setAddonState(entry.id, {
-        kind, version: latest.version || result?.version || "",
-        language: latest.language || result?.language || entry.id,
-        enabled: true, installedAt: new Date().toISOString()
-      });
-    } else {
-      // Web add-ons are built in; installing turns them on. No code is downloaded.
-      setAddonState(entry.id, {
-        kind, version: latest.version || "", enabled: true,
-        installedAt: new Date().toISOString()
-      });
-    }
-    setAddonsStatus(`${entry.name} installed.`);
-    renderAddons();
-  } catch (err) {
-    setAddonsStatus(`Install failed: ${err.message || err}`, true);
-    btn.disabled = false;
-    btn.textContent = oldText;
-  }
-}
-
-async function installAddonFromFile(file) {
-  if (!file) return;
-  try {
-    if (/\.lpdpack$/i.test(file.name)) {
-      setAddonsStatus(`Installing ${file.name}…`);
-      const result = await installDictionaryPack({ file });
-      const lang = result?.language || "";
-      setAddonState(lang || file.name, {
-        kind: "dictionary", version: result?.version || "", language: lang,
-        enabled: true, installedAt: new Date().toISOString()
-      });
-      setAddonsStatus("Dictionary installed.");
-    } else if (/\.json$/i.test(file.name)) {
-      const manifest = JSON.parse(await file.text());
-      if (!manifest.id || !manifest.name) throw new Error("That file is not an add-on description.");
-      setAddonState(manifest.id, {
-        kind: addonKind(manifest), version: manifest.version || "",
-        language: manifest.language || "", enabled: true,
-        installedAt: new Date().toISOString()
-      });
-      setAddonsStatus(`${manifest.name} installed.`);
-    } else {
-      throw new Error("Choose a dictionary pack (.lpdpack) or add-on description (.json).");
-    }
-    renderAddons();
-  } catch (err) {
-    setAddonsStatus(`Install failed: ${err.message || err}`, true);
-  }
-}
-
 // ── Make subtitles (browser speech recognition) ─────────────────────────────
 async function openAsrModal() {
-  if (!speechAddonEnabled()) {
-    osd("Install “Make subtitles from speech” in Settings → Add-ons first");
-    openSettings("addons");
-    return;
-  }
   if (!state.media) {
     osd("Open a video first");
     return;
@@ -2291,15 +2068,13 @@ async function runAsr() {
   }
 }
 
-// ── Hover dictionary (offline pack only, instant, no pause) ────────────────
+// ── Hover dictionary (built-in, no pause) ────────────────
 let hoverDictTimer = null;
 let hoverDictSeq = 0;
 async function showHoverDict(word, rect) {
   if (!prefs.hoverDictionary) return;
-  const lang = prefs.studyLang.split("-")[0];
-  if (!(await hasOfflineDictionary(lang).catch(() => false))) return;
   const seq = ++hoverDictSeq;
-  const result = await lookupOfflineDictionary(word, lang).catch(() => null);
+  const result = await lookupDictionary(word, prefs.studyLang).catch(() => null);
   if (seq !== hoverDictSeq || !result?.entries?.length) return;
   const first = result.entries[0];
   els.hoverDict.textContent = first.defs?.[0] || "";
@@ -3060,7 +2835,6 @@ function bindEvents() {
 
   // Settings modal
   els.settingsTabAll.addEventListener("click", () => setSettingsTab("all"));
-  els.settingsTabAddons.addEventListener("click", () => setSettingsTab("addons"));
   for (const btn of document.querySelectorAll(".settings-nav button")) {
     btn.addEventListener("click", () => {
       for (const b of document.querySelectorAll(".settings-nav button")) b.classList.toggle("is-active", b === btn);
@@ -3068,13 +2842,6 @@ function bindEvents() {
         ?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
-  els.addonsSearchInput.addEventListener("input", renderAddons);
-  els.refreshAddonsBtn.addEventListener("click", () => loadAddons(true));
-  els.installAddonFileBtn.addEventListener("click", () => els.addonFileInput.click());
-  els.addonFileInput.addEventListener("change", (e) => {
-    installAddonFromFile(e.target.files?.[0]);
-    e.target.value = "";
-  });
   els.themeSelect.addEventListener("change", () => applyTheme(els.themeSelect.value));
   els.translateCheck.addEventListener("change", () => setTranslate(els.translateCheck.checked));
   els.makeSubtitlesBtn.addEventListener("click", () => { closeSettings(); openAsrModal(); });

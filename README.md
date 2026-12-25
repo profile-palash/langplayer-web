@@ -10,18 +10,14 @@ practice them in **Practice**.
   tracks where the browser can read them, external subtitle files (SRT/VTT/ASS), transcript,
   subtitle strip, Clean / Study / Cinema layouts, speed, volume boost, fullscreen.
 - **Learn while watching** — translation line you can switch on/off, click a word for dictionary,
-  pronunciation and saving, hover a word for an instant meaning when an offline dictionary
-  add-on is installed, previous/repeat/next subtitle keys, pause after each subtitle.
+  pronunciation and saving, hover a word for its meaning, previous/repeat/next subtitle
+  keys, pause after each subtitle.
 - **Practice** — Match Game (4 words, with the lines each word came from), Context Recall,
   Word List with search and a Weakest filter, and Stats. Game text size can be changed.
 - **Watch history** — press **H** or the clock button. Search, replay, remove, clear.
-- **Settings** — two tabs: **All settings** (Languages, Look, Translation, Word help, Subtitles,
-  Video, Backup, About) and **Add-ons**.
-- **Add-ons** — one-click install from the same community list as the desktop app, grouped into
-  Video sources, Speech, and Dictionaries (offline). Search, install from a file, update, remove,
-  turn add-ons on/off. Offline dictionary packs are checked before installing and kept in your
-  browser; lookups then work without internet.
-- **Make subtitles from speech** — with the Speech add-on, subtitles are made inside your
+- **Settings** — Languages, Look, Translation, Word help, Subtitles, Video, Backup, About.
+  Everything is built in; there are no add-ons or plugins on the web.
+- **Make subtitles from speech** — subtitles are made inside your
   browser. The speech model downloads once and is kept by the browser.
 - **Subtitles search** — find subtitles on OpenSubtitles from the subtitles menu.
 - **Backup** — optional Google Drive backup of saved words and settings. No LangPlayer account.
@@ -57,7 +53,7 @@ A browser cannot do everything the desktop app can:
 - Local files in history must be chosen again to replay (browsers don't let pages reopen them).
 - Making subtitles works best with files your browser can decode (MP4/WebM/audio); it is slower
   than the desktop app and the model is a download.
-- Video-source add-ons play in an embedded player, so quality choices are a preference the
+- Hosted videos play in an embedded player, so quality choices are a preference the
   source may not always honour, and subtitles depend on what the source provides.
 - Google Drive backup needs a Google web sign-in ID for your site address (Settings → Backup).
   It is not a secret and stays in your browser.
@@ -84,7 +80,6 @@ A browser cannot do everything the desktop app can:
 
 ```bash
 node tests/features.test.mjs
-node tests/addons.test.mjs
 node tests/asr-source.test.mjs
 node tests/practice.test.mjs
 node tests/mkvtap.test.mjs path/to/video.mkv    # demuxer fed the way Chrome loads ranges
