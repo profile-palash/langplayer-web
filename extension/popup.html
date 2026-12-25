@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LangPlayer</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    width: 320px; padding: 14px;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: #111;
+    background: linear-gradient(145deg, #f4f4f5, #e4e4e7 55%, #d4d4d8);
+  }
+  .glass {
+    border-radius: 22px; padding: 20px;
+    background: rgba(255,255,255,.55);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    backdrop-filter: blur(18px) saturate(1.4);
+    box-shadow: 0 12px 32px rgba(0,0,0,.14), inset 0 1px 0 rgba(255,255,255,.8);
+  }
+  h1 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
+  .status {
+    display: inline-flex; align-items: center; gap: 7px; margin-top: 10px;
+    padding: 5px 12px; border-radius: 999px;
+    background: rgba(255,255,255,.65); color: #27272a; font-size: 12.5px; font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.9);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #18181b; }
+  p { margin-top: 14px; color: #3f3f46; }
+  ul { margin: 12px 0 0 18px; color: #3f3f46; }
+  li { margin: 4px 0; }
+  button {
+    width: 100%; margin-top: 18px; padding: 11px; border: 0; border-radius: 999px;
+    background: #18181b; color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button:hover { background: #27272a; }
+  .foot { margin-top: 14px; text-align: center; font-size: 11.5px; color: #71717a; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #fafafa; background: linear-gradient(145deg, #27272a, #18181b 55%, #09090b); }
+    .glass { background: rgba(255,255,255,.08); box-shadow: 0 12px 32px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.16); }
+    .status { background: rgba(255,255,255,.12); color: #fafafa; box-shadow: inset 0 1px 0 rgba(255,255,255,.18); }
+    .dot { background: #fafafa; }
+    p, ul { color: #d4d4d8; }
+    button { background: #fafafa; color: #18181b; }
+    button:hover { background: #e4e4e7; }
+    .foot { color: #a1a1aa; }
+  }
+</style>
+</head>
+<body>
+  <main class="glass">
+    <h1>LangPlayer</h1>
+    <span class="status"><span class="dot"></span>Connected and ready</span>
+    <p>I help LangPlayer read things your browser would otherwise block:</p>
+    <ul>
+      <li>Video links and their subtitles</li>
+      <li>Subtitle search downloads</li>
+      <li>Offline dictionary downloads</li>
+      <li>Translation services</li>
+    </ul>
+    <button id="open" type="button">Open LangPlayer</button>
+    <div class="foot">Free · No account · Works only for LangPlayer</div>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

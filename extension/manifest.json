@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LangPlayer Stream Bridge",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Optional companion for LangPlayer: lets it read video links and subtitles your browser would otherwise block.",
   "permissions": [
     "declarativeNetRequestWithHostAccess"
@@ -28,5 +28,13 @@
   "icons": {
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "LangPlayer",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
   }
 }

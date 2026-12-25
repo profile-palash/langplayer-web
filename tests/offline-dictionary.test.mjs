@@ -75,3 +75,31 @@ test("offline dictionary: on-demand download verifies checksum, then caches", as
     : { ok: true, headers: { get: () => null }, arrayBuffer: async () => packBuffer };
   await assert.rejects(() => downloadOfflineDictionary("es", { fetchFn: badFetch }), /checksum/);
 });
+
+test("offline dictionary: blocked download explains the extension, prepare runs first", async () => {
+  const { createHash } = await import("node:crypto");
+  const sha256 = createHash("sha256").update(packBytes).digest("hex");
+  const latest = { ok: true, json: async () => ({ version: "1.0.0", downloadUrl: "https://example.test/pack.lpdpack", sha256 }) };
+  // No extension: the pack fetch is blocked (GitHub releases send no CORS header).
+  const blockedFetch = async (url) => {
+    if (String(url).endsWith("latest.json")) return latest;
+    throw new TypeError("Failed to fetch");
+  };
+  await assert.rejects(
+    () => downloadOfflineDictionary("bn", { fetchFn: blockedFetch }),
+    /Connect the LangPlayer extension/
+  );
+  // With the extension, prepareDownload runs on the pack URL before fetching it.
+  const order = [];
+  const okFetch = async (url) => {
+    if (String(url).endsWith("latest.json")) return latest;
+    order.push("fetch");
+    return { ok: true, headers: { get: () => String(packBytes.length) }, arrayBuffer: async () => packBuffer };
+  };
+  const { meta } = await downloadOfflineDictionary("es", {
+    fetchFn: okFetch,
+    prepareDownload: async (url) => { order.push(`prepare:${url}`); }
+  });
+  assert.equal(meta.code, "es");
+  assert.deepEqual(order, ["prepare:https://example.test/pack.lpdpack", "fetch"]);
+});

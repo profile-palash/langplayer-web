@@ -327,3 +327,32 @@ test("google: backupIntervalSeconds and isBackupDue schedule logic", async () =>
   assert.equal(isBackupDue(new Date(now - 1000).toISOString(), "hourly", now), false);
   assert.equal(isBackupDue(new Date(now - 3601 * 1000).toISOString(), "hourly", now), true);
 });
+
+test("extension: blocked fetches prepare through the extension and retry", async () => {
+  const { searchOpenSubtitles } = await import("../js/opensubtitles.js");
+  const order = [];
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    if (calls === 1) throw new TypeError("Failed to fetch");
+    order.push("fetch");
+    return { ok: true, json: async () => ({ data: [] }) };
+  };
+  try {
+    const rows = await searchOpenSubtitles({
+      query: "Movie",
+      prepareDownload: async (url) => { order.push(`prepare:${new URL(url).hostname}`); }
+    });
+    assert.deepEqual(rows, []);
+    assert.deepEqual(order, ["prepare:api.opensubtitles.com", "fetch"]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  // Extension popup is liquid-glass monochrome, no colour accents.
+  const popup = fs.readFileSync(path.join(ROOT, "extension/popup.html"), "utf8");
+  assert.match(popup, /backdrop-filter: blur/);
+  assert.doesNotMatch(popup, /#(?!111|18181b|27272a|3f3f46|71717a|fafafa|d4d4d8|e4e4e7|f4f4f5|09090b|a1a1aa)[0-9a-f]{6}/i);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "extension/manifest.json"), "utf8"));
+  assert.equal(manifest.action.default_popup, "popup.html");
+});
