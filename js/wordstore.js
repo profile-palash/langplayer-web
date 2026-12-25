@@ -4,7 +4,13 @@ const DB_NAME = "langplayer_words_v1";
 const DB_VERSION = 1;
 const STORE_NAME = "words";
 const FALLBACK_STORAGE_KEY = "langplayer_words_fallback_v1";
+export const ANSWER_LOG_STORAGE_KEY = "langplayer_answer_log_v1";
+export const ANSWER_LOG_CAP = 5000;
 const UNIT_SEP = "\x1f";
+
+// In-memory answer log, used only where localStorage is unavailable
+// (e.g. Node tests, or storage being blocked / full).
+let memoryAnswerLog = null;
 
 let dbPromise = null;
 let useFallback = false;
@@ -219,6 +225,91 @@ export function computeNextWordState(word, isCorrect) {
   return { correctCount, wrongCount, consecutiveCorrect, status };
 }
 
+/**
+ * Normalise an answer log to [{ at: ISO string, correct: boolean }],
+ * oldest first, capped at the most recent ANSWER_LOG_CAP entries.
+ * Accepts `at` as an ISO string or epoch milliseconds so logs written
+ * by other builds still import cleanly.
+ */
+export function normalizeAnswerLog(entries) {
+  if (!Array.isArray(entries)) return [];
+  const out = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const rawAt = entry.at;
+    const ts =
+      typeof rawAt === "number" ? rawAt : new Date(rawAt || 0).getTime();
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    out.push({ at: new Date(ts).toISOString(), correct: Boolean(entry.correct) });
+  }
+  out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return out.slice(-ANSWER_LOG_CAP);
+}
+
+/** Pure helper: append one answer to a log, returning the capped log. */
+export function appendAnswerLog(entries, correct, at = nowIso()) {
+  return normalizeAnswerLog([
+    ...(Array.isArray(entries) ? entries : []),
+    { at, correct: Boolean(correct) },
+  ]);
+}
+
+/** Merge two logs (import), de-duplicating identical entries. */
+export function mergeAnswerLogs(existing, incoming) {
+  const seen = new Set();
+  const merged = [];
+  for (const entry of normalizeAnswerLog([
+    ...(Array.isArray(existing) ? existing : []),
+    ...(Array.isArray(incoming) ? incoming : []),
+  ])) {
+    const key = `${entry.at}|${entry.correct ? 1 : 0}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(entry);
+  }
+  return merged.slice(-ANSWER_LOG_CAP);
+}
+
+function persistAnswerLog(log) {
+  const normalized = normalizeAnswerLog(log);
+  memoryAnswerLog = normalized;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(ANSWER_LOG_STORAGE_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+    // Keep the in-memory copy if storage is blocked or full.
+  }
+  return normalized;
+}
+
+/**
+ * Answer history for Stats: [{ at: ISO string, correct: boolean }],
+ * oldest first. Recording started when this log was introduced, so
+ * answers from before then are not present.
+ */
+export function getAnswerLog() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(ANSWER_LOG_STORAGE_KEY);
+      if (raw) {
+        const log = normalizeAnswerLog(JSON.parse(raw));
+        memoryAnswerLog = log;
+        return log.map((entry) => ({ ...entry }));
+      }
+      // Key absent: fall through to the in-memory copy (which is empty
+      // unless a previous persist failed to reach storage).
+    }
+  } catch {
+    // Corrupt / blocked storage: use the in-memory copy below.
+  }
+  return (memoryAnswerLog || []).map((entry) => ({ ...entry }));
+}
+
+function recordAnswerLogEntry(correct) {
+  persistAnswerLog(appendAnswerLog(getAnswerLog(), correct));
+}
+
 export async function getWord(id) {
   if (!id) return null;
   const db = await openDb();
@@ -307,11 +398,13 @@ export async function recordAnswer(id, isCorrect) {
     const map = loadFallbackMap();
     map.set(id, updated);
     persistFallbackMap();
+    recordAnswerLogEntry(isCorrect);
     return { ...updated };
   }
 
   const tx = db.transaction(STORE_NAME, "readwrite");
   await idbReq(tx.objectStore(STORE_NAME).put(updated));
+  recordAnswerLogEntry(isCorrect);
   return { ...updated };
 }
 
@@ -321,7 +414,8 @@ export async function exportLibraryJson() {
     {
       version: 1,
       exportedAt: nowIso(),
-      words
+      words,
+      answers: getAnswerLog()
     },
     null,
     2
@@ -378,11 +472,26 @@ export async function importLibraryJson(jsonStr) {
     persistFallbackMap();
   }
 
+  let answersImported = 0;
+  if (Array.isArray(parsed?.answers)) {
+    const before = getAnswerLog().length;
+    const merged = persistAnswerLog(mergeAnswerLogs(getAnswerLog(), parsed.answers));
+    answersImported = Math.max(0, merged.length - before);
+  }
+
   const all = await getAllWords();
-  return { added, updated, total: all.length };
+  return { added, updated, total: all.length, answers: answersImported };
 }
 
 export async function clearLibrary() {
+  memoryAnswerLog = [];
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(ANSWER_LOG_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore blocked storage; the in-memory log is already cleared.
+  }
   const db = await openDb();
   if (!db) {
     loadFallbackMap().clear();

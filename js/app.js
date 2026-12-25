@@ -26,6 +26,12 @@ import { saveWord, getAllWords, importLibraryJson } from "./wordstore.js";
 import { createLearningController } from "./learning.js";
 import { suggestOpenSubtitlesQuery, searchOpenSubtitles, downloadOpenSubtitle } from "./opensubtitles.js";
 import {
+  fetchRegistry, groupAddons, searchAddons, getInstalledAddons, setAddonState,
+  removeAddonState, installDictionaryPack, removeDictionaryPack,
+  lookupOfflineDictionary, hasOfflineDictionary
+} from "./addons.js";
+import { parseSourceUrl, fetchSourceCaptions, QUALITY_OPTIONS, pickQuality } from "./source.js";
+import {
   getGoogleAuthState,
   signInWithGoogle,
   signOutGoogle,
@@ -51,8 +57,8 @@ const SETTINGS_KEY = "lr_standalone_settings_v1";
 const PREFS_KEY = "langplayer_prefs_v1";
 const EXT_CUE_ID_BASE = 1e9;
 const TEXT_CUE_ID_BASE = 2e9;
-const MAX_RECENT_STORED = 10;
-const MAX_RECENT_SHOWN = 5;
+const MAX_HISTORY = 50;
+const APP_VERSION = "0.2.0";
 const CUE_LEAD_MS = 40;
 const SEEK_GUARD_MS = 250;
 const FRAME_STEP_SEC = 1 / 24;
@@ -68,7 +74,9 @@ const els = {
   translateBtn: $("translateBtn"),
   layoutBtn: $("layoutBtn"),
   layoutLabel: $("layoutLabel"),
-  learningBtn: $("learningBtn"),
+  playTabBtn: $("playTabBtn"),
+  practiceTabBtn: $("practiceTabBtn"),
+  historyBtn: $("historyBtn"),
   shortcutsBtn: $("shortcutsBtn"),
   settingsBtn: $("settingsBtn"),
 
@@ -78,9 +86,11 @@ const els = {
   playUrlBtn: $("playUrlBtn"),
   localFileInput: $("localFileInput"),
   homeStatus: $("homeStatus"),
-  recentSection: $("recentSection"),
-  recentList: $("recentList"),
-  clearRecentBtn: $("clearRecentBtn"),
+  historyModal: $("historyModal"),
+  closeHistoryBtn: $("closeHistoryBtn"),
+  historySearchInput: $("historySearchInput"),
+  clearHistoryBtn: $("clearHistoryBtn"),
+  historyList: $("historyList"),
   bridgeBadge: $("bridgeBadge"),
   bridgeBadgeText: $("bridgeBadgeText"),
   swBadge: $("swBadge"),
@@ -89,6 +99,8 @@ const els = {
   playerView: $("playerView"),
   videoCard: $("videoCard"),
   video: $("videoPlayer"),
+  sourceFrame: $("sourceFrame"),
+  qualityBtn: $("qualityBtn"),
   osd: $("osd"),
   spinner: $("spinner"),
   overlayOrig: $("overlayOrig"),
@@ -127,6 +139,7 @@ const els = {
   extSubInput: $("extSubInput"),
 
   learningView: $("learningView"),
+  hoverDict: $("hoverDict"),
 
   dictPopup: $("dictPopup"),
   dictWord: $("dictWord"),
@@ -173,6 +186,33 @@ const els = {
   backupStatusText: $("backupStatusText"),
   backupArchivesList: $("backupArchivesList"),
   saveSettingsBtn: $("saveSettingsBtn"),
+  settingsTabAll: $("settingsTabAll"),
+  settingsTabAddons: $("settingsTabAddons"),
+  settingsAllPane: $("settingsAllPane"),
+  settingsAddonsPane: $("settingsAddonsPane"),
+  settingsBody: $("settingsBody"),
+  themeSelect: $("themeSelect"),
+  translateCheck: $("translateCheck"),
+  hoverDictCheck: $("hoverDictCheck"),
+  qualitySelect: $("qualitySelect"),
+  makeSubtitlesBtn: $("makeSubtitlesBtn"),
+  versionLabel: $("versionLabel"),
+  checkUpdatesBtn: $("checkUpdatesBtn"),
+  updateStatus: $("updateStatus"),
+  addonsSearchInput: $("addonsSearchInput"),
+  installAddonFileBtn: $("installAddonFileBtn"),
+  addonFileInput: $("addonFileInput"),
+  refreshAddonsBtn: $("refreshAddonsBtn"),
+  addonsStatus: $("addonsStatus"),
+  addonsList: $("addonsList"),
+  asrModal: $("asrModal"),
+  closeAsrBtn: $("closeAsrBtn"),
+  asrModelSelect: $("asrModelSelect"),
+  asrLangSelect: $("asrLangSelect"),
+  asrStatus: $("asrStatus"),
+  asrProgress: $("asrProgress"),
+  cancelAsrBtn: $("cancelAsrBtn"),
+  startAsrBtn: $("startAsrBtn"),
 
   openSubtitlesModal: $("openSubtitlesModal"),
   closeOpenSubsBtn: $("closeOpenSubsBtn"),
@@ -212,6 +252,11 @@ const DEFAULT_PREFS = {
   translate: false,
   subtitleScale: 1,
   autoPlayWordAudio: false,
+  theme: "light",
+  hoverDictionary: true,
+  quality: 720,
+  gameFontScale: 1,
+  history: [],
   recent: []
 };
 
@@ -221,6 +266,13 @@ if (typeof rawPrefs.volume === "number" && rawPrefs.volume > 0 && rawPrefs.volum
   rawPrefs.volume = Math.round(rawPrefs.volume * 100);
 }
 if (!Array.isArray(rawPrefs.recent)) rawPrefs.recent = [];
+if (!Array.isArray(rawPrefs.history)) rawPrefs.history = [];
+if (!rawPrefs.history.length && rawPrefs.recent.length) {
+  rawPrefs.history = rawPrefs.recent.map((r) => ({
+    label: r.label, url: r.url || "", type: r.type === "local" ? "local" : "web",
+    source: r.type === "local" ? "Local" : "Web", addedAt: r.addedAt || new Date().toISOString()
+  }));
+}
 const prefs = rawPrefs;
 
 const DEFAULT_SETTINGS = {
@@ -264,7 +316,13 @@ const state = {
   seekGuardUntil: 0,
   dict: { word: "", phonetic: "", audioUrl: "", translation: "", defs: "", contextDef: "", cueIndex: -1, cues: [], saved: false, abort: null, seq: 0 },
   learningOpen: false,
-  wasPlayingBeforeLearning: false
+  wasPlayingBeforeLearning: false,
+  source: null, // { id, title, time, duration, paused, rate, muted, quality }
+  retryCount: 0,
+  retryDropPos: -1,
+  addons: [],
+  addonsLoaded: false,
+  asrAbort: null
 };
 
 const savePrefs = () => {
@@ -291,6 +349,11 @@ const bridge = new ExtensionBridge((online) => {
 // Learning controller
 const learningCtrl = createLearningController({
   container: els.learningView,
+  languages: LANGUAGES.map(([code, name]) => ({ code, name })),
+  studyLang: prefs.studyLang,
+  onStudyLang: (code) => { prefs.studyLang = code; savePrefs(); els.studyLangSelect.value = code; },
+  gameFontScale: prefs.gameFontScale,
+  onGameFontScale: (scale) => { prefs.gameFontScale = scale; savePrefs(); },
   onClose: () => closeLearning(),
   onShowWord: (word) => {
     const rect = { left: window.innerWidth / 2 - 190, top: 120, bottom: 140, width: 0, height: 20 };
@@ -313,7 +376,7 @@ function osd(text) {
   osdTimer = setTimeout(() => { els.osd.hidden = true; }, 1600);
 }
 
-const nowMs = () => (els.video.currentTime || 0) * 1000;
+const nowMs = () => mediaTime() * 1000;
 
 function focusPlayer() {
   if (!els.playerView.hidden) {
@@ -336,7 +399,8 @@ function updateTopbarState() {
   } else {
     els.mediaTitle.hidden = true;
   }
-  els.learningBtn.classList.toggle("is-active", state.learningOpen);
+  els.playTabBtn.classList.toggle("is-active", !state.learningOpen);
+  els.practiceTabBtn.classList.toggle("is-active", state.learningOpen);
 }
 
 // ── Volume boost (Web Audio GainNode up to 130% with graceful CORS fallback) ─
@@ -392,7 +456,8 @@ function applyVolume(pct, showOsd = false) {
   if (showOsd) osd(`Volume ${clamped}%`);
 }
 
-// ── Recent list ─────────────────────────────────────────────────────────────
+// ── Watch history ───────────────────────────────────────────────────────────
+// Local/web files show the file name; only video-source add-ons show the title.
 function basenameOf(nameOrUrl) {
   const raw = String(nameOrUrl || "").trim();
   if (!raw) return "video";
@@ -405,42 +470,112 @@ function basenameOf(nameOrUrl) {
   }
 }
 
-function addRecent({ label, url = "", type = "url" }) {
-  const cleanLabel = basenameOf(label || url);
-  const next = prefs.recent.filter((item) => {
+function addHistory({ label, url = "", type = "web", source = "Web" }) {
+  const cleanLabel = type === "source" ? String(label || "Video") : basenameOf(label || url);
+  const next = prefs.history.filter((item) => {
     if (url && item.url) return item.url !== url;
     return item.label !== cleanLabel || item.type !== type;
   });
-  next.unshift({ label: cleanLabel, url: url || "", type, addedAt: new Date().toISOString() });
-  prefs.recent = next.slice(0, MAX_RECENT_STORED);
+  next.unshift({ label: cleanLabel, url: url || "", type, source, addedAt: new Date().toISOString() });
+  prefs.history = next.slice(0, MAX_HISTORY);
   savePrefs();
-  renderRecentList();
 }
 
-function renderRecentList() {
-  const shown = prefs.recent.slice(0, MAX_RECENT_SHOWN);
-  els.recentSection.hidden = shown.length === 0;
-  els.recentList.innerHTML = "";
-  for (const item of shown) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "recent-item";
-    const isUrl = item.type === "url" && Boolean(item.url);
-    btn.disabled = !isUrl;
-    btn.title = isUrl ? item.url : `${item.label} (local file — re-open from disk)`;
-
-    const lbl = document.createElement("span");
-    lbl.className = "recent-label";
-    lbl.textContent = basenameOf(item.label || item.url);
-    const tag = document.createElement("span");
-    tag.className = "recent-tag";
-    tag.textContent = isUrl ? "URL" : "LOCAL";
-    btn.append(lbl, tag);
-    if (isUrl) {
-      btn.addEventListener("click", () => openUrl(item.url));
-    }
-    els.recentList.appendChild(btn);
+function renderHistory() {
+  const q = (els.historySearchInput.value || "").trim().toLowerCase();
+  const items = prefs.history.filter((item) =>
+    !q || `${item.label} ${item.source}`.toLowerCase().includes(q));
+  els.historyList.innerHTML = "";
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "history-empty";
+    empty.textContent = prefs.history.length ? "No matches in your history." : "Nothing watched yet.";
+    els.historyList.appendChild(empty);
+    return;
   }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "history-row";
+    const play = document.createElement("button");
+    play.type = "button";
+    play.className = "history-play";
+    play.textContent = "▶";
+    play.title = item.url ? "Play" : "Local file — choose it again to play";
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "history-label";
+    label.textContent = item.label;
+    label.title = item.url || item.label;
+    const pill = document.createElement("span");
+    pill.className = "history-source";
+    pill.textContent = item.source || (item.type === "local" ? "Local" : "Web");
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "history-remove";
+    remove.textContent = "×";
+    remove.title = "Remove from history";
+    const open = () => {
+      closeHistory();
+      if (item.url) openUrl(item.url);
+      else els.localFileInput.click();
+    };
+    play.addEventListener("click", open);
+    label.addEventListener("click", open);
+    remove.addEventListener("click", () => {
+      prefs.history = prefs.history.filter((h) => h !== item);
+      savePrefs();
+      renderHistory();
+    });
+    row.append(play, label, pill, remove);
+    els.historyList.appendChild(row);
+  }
+}
+
+function openHistory() {
+  renderHistory();
+  els.historyModal.hidden = false;
+  els.historySearchInput.focus();
+}
+function closeHistory() {
+  els.historyModal.hidden = true;
+  blurActiveControl();
+  focusPlayer();
+}
+function toggleHistory() {
+  if (els.historyModal.hidden) openHistory();
+  else closeHistory();
+}
+
+// ── Theme ───────────────────────────────────────────────────────────────────
+function applyTheme(theme = prefs.theme) {
+  prefs.theme = ["light", "dark", "system"].includes(theme) ? theme : "light";
+  const dark = prefs.theme === "dark" ||
+    (prefs.theme === "system" && window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#171717" : "#f4f4f5");
+  savePrefs();
+}
+
+// ── Media abstraction (file/link video element or source embed) ────────────
+const isSourceMedia = () => Boolean(state.source);
+const mediaTime = () => isSourceMedia() ? state.source.time : (els.video.currentTime || 0);
+const mediaDuration = () => isSourceMedia() ? state.source.duration : (els.video.duration || 0);
+const mediaPaused = () => isSourceMedia() ? state.source.paused : els.video.paused;
+function sourceCommand(func, args = []) {
+  els.sourceFrame.contentWindow?.postMessage(
+    JSON.stringify({ event: "command", func, args }), "*");
+}
+function playMedia() {
+  if (isSourceMedia()) { sourceCommand("playVideo"); state.source.paused = false; }
+  else els.video.play().catch(() => {});
+}
+function pauseMedia() {
+  if (isSourceMedia()) { sourceCommand("pauseVideo"); state.source.paused = true; }
+  else els.video.pause();
+}
+function seekMedia(sec) {
+  if (isSourceMedia()) { sourceCommand("seekTo", [Math.max(0, sec), true]); state.source.time = Math.max(0, sec); }
+  else els.video.currentTime = Math.max(0, sec);
 }
 
 // ── Subtitle scale ──────────────────────────────────────────────────────────
@@ -542,14 +677,58 @@ class ScannerProvider {
 // ── Opening media ───────────────────────────────────────────────────────────
 async function openFile(file) {
   if (!file) return;
-  addRecent({ label: file.name, url: "", type: "local" });
+  addHistory({ label: file.name, url: "", type: "local", source: "Local" });
   await startMedia({ kind: "local", name: file.name, size: file.size, type: guessType(file.name, file.type), file });
+}
+
+function sourceAddonEnabled() {
+  const installed = getInstalledAddons();
+  return Object.values(installed).some((a) => a?.kind === "source" && a.enabled !== false);
+}
+function speechAddonEnabled() {
+  const installed = getInstalledAddons();
+  return Object.values(installed).some((a) => a?.kind === "speech" && a.enabled !== false);
+}
+
+async function openSourceUrl(url, parsed) {
+  if (!sourceAddonEnabled()) {
+    setStatus(els.homeStatus, "Install the video-source add-on first — opening Add-ons…", "warn");
+    openSettings("addons");
+    return;
+  }
+  setStatus(els.homeStatus, "Connecting…");
+  let title = "Video";
+  let cues = [];
+  try {
+    const bridgeFetchText = bridge.available
+      ? async (u) => (await bridge.fetchText(u)).text
+      : null;
+    const result = await fetchSourceCaptions({
+      id: parsed.id, language: prefs.studyLang, bridgeFetchText
+    });
+    title = result.title || title;
+    cues = result.cues || [];
+  } catch {
+    setStatus(els.homeStatus, "Subtitles could not be loaded for this video. You can load a subtitle file from the subtitles menu.", "warn");
+  }
+  addHistory({ label: title, url, type: "source", source: "Video source" });
+  await startMedia({
+    kind: "source", name: title, url, sourceId: parsed.id,
+    embedUrl: parsed.embedUrl, sourceCues: cues, type: "video/source"
+  });
 }
 
 async function openUrl(raw) {
   const url = (raw || "").trim();
   if (!url) return;
   els.videoUrlInput.value = "";
+  const parsed = parseSourceUrl(url);
+  if (parsed.kind === "youtube") {
+    els.playUrlBtn.disabled = true;
+    try { await openSourceUrl(url, parsed); }
+    finally { els.playUrlBtn.disabled = false; }
+    return;
+  }
   els.playUrlBtn.disabled = true;
   setStatus(els.homeStatus, "Connecting…");
   try {
@@ -561,13 +740,25 @@ async function openUrl(raw) {
         : "This server doesn't let web pages read the file (no CORS). The video may still play, but embedded subtitles and audio switching need the companion extension.";
     }
     setStatus(els.homeStatus, note, note ? "warn" : "");
-    addRecent({ label: p.name || nameFromUrl(url), url, type: "url" });
+    addHistory({ label: p.name || nameFromUrl(url), url, type: "web", source: "Web" });
     await startMedia({ kind: "remote", ...p });
   } catch (err) {
     setStatus(els.homeStatus, err.message || String(err), "err");
   } finally {
     els.playUrlBtn.disabled = false;
   }
+}
+
+function cuesToVtt(cues) {
+  const fmt = (ms) => {
+    const t = Math.max(0, Math.round(ms));
+    const h = String(Math.floor(t / 3600000)).padStart(2, "0");
+    const m = String(Math.floor(t / 60000) % 60).padStart(2, "0");
+    const sec = String(Math.floor(t / 1000) % 60).padStart(2, "0");
+    return `${h}:${m}:${sec}.${String(t % 1000).padStart(3, "0")}`;
+  };
+  return "WEBVTT\n\n" + cues.map((c) =>
+    `${fmt(c.startMs)} --> ${fmt(Math.max(c.endMs, c.startMs + 1))}\n${c.text}`).join("\n\n");
 }
 
 function newId() {
@@ -579,7 +770,37 @@ async function startMedia(m) {
   if (state.learningOpen) closeLearning(false);
   const media = { id: newId(), patches: [], ...m };
   state.media = media;
+  state.retryCount = 0;
+  state.retryDropPos = -1;
   const isMkv = /matroska|webm/.test(media.type);
+  if (media.kind === "source") {
+    state.source = {
+      id: media.sourceId, title: media.name, time: 0, duration: 0,
+      paused: false, rate: 1, muted: false, quality: pickQuality(QUALITY_OPTIONS, prefs.quality)
+    };
+    document.title = `${media.name} — LangPlayer`;
+    showPlayer();
+    els.video.hidden = true;
+    els.sourceFrame.hidden = false;
+    els.qualityBtn.hidden = false;
+    els.qualityBtn.textContent = `${state.source.quality}p`;
+    const origin = encodeURIComponent(window.location.origin);
+    els.sourceFrame.src =
+      `${media.embedUrl}?autoplay=1&enablejsapi=1&rel=0&playsinline=1&origin=${origin}` +
+      `&vq=hd${state.source.quality}`;
+    if (media.sourceCues?.length) {
+      try { addExternalSubtitleText("Subtitles", cuesToVtt(media.sourceCues)); } catch {}
+    }
+    updateTrackButtons();
+    updateSubStatus();
+    updateTopbarState();
+    return;
+  }
+  state.source = null;
+  els.video.hidden = false;
+  els.sourceFrame.hidden = true;
+  els.sourceFrame.removeAttribute("src");
+  els.qualityBtn.hidden = true;
 
   if (state.swReady && (media.kind === "local" || media.mode === "net" || media.mode === "relay")) {
     if (media.kind === "local") media.mode = "local";
@@ -614,6 +835,11 @@ function stopMedia() {
   state.transAbort = null;
   detachNativeTextTracks();
   const v = els.video;
+  state.source = null;
+  els.sourceFrame.hidden = true;
+  els.sourceFrame.removeAttribute("src");
+  els.video.hidden = false;
+  els.qualityBtn.hidden = true;
   v.pause();
   v.removeAttribute("src");
   v.load();
@@ -666,12 +892,9 @@ function showHome() {
 }
 
 function openLearning(tab) {
-  if (state.learningOpen) {
-    closeLearning();
-    return;
-  }
-  state.wasPlayingBeforeLearning = !els.video.paused && Boolean(state.media);
-  if (state.wasPlayingBeforeLearning) els.video.pause();
+  if (state.learningOpen) return;
+  state.wasPlayingBeforeLearning = !mediaPaused() && Boolean(state.media);
+  if (state.wasPlayingBeforeLearning) pauseMedia();
   state.learningOpen = true;
   els.homeView.hidden = true;
   els.playerView.hidden = true;
@@ -970,6 +1193,7 @@ function openMenu(kind) {
     });
     add("➕ Load subtitle file…", () => els.extSubInput.click());
     add("🌐 Search OpenSubtitles…", () => openOpenSubtitlesModal());
+    add("🎙 Make subtitles from speech…", () => openAsrModal());
     if (!state.provider && !state.textTracks.length && state.media) {
       block("menu-note", state.media.corsBlocked && !bridge.available
         ? "Blocked by server CORS. Install the LangPlayer companion extension (in extension/) or load an external subtitle file."
@@ -986,10 +1210,24 @@ function openMenu(kind) {
     }
     state.tracks.audio.forEach((t, i) => add(trackLabel(t, i), () => selectAudio(i), { active: i === state.audioIdx }));
     if (state.tracks.audio.length > 1 && !canSwitchAudio()) block("menu-note", "Switching needs the stream engine (service worker).");
+  } else if (kind === "quality") {
+    block("menu-title", "Quality");
+    for (const q of QUALITY_OPTIONS) {
+      add(`${q}p`, () => {
+        prefs.quality = q;
+        savePrefs();
+        if (state.source) {
+          state.source.quality = q;
+          els.qualityBtn.textContent = `${q}p`;
+          sourceCommand("setPlaybackQuality", [`hd${q}`]);
+        }
+        osd(`Quality ${q}p`);
+      }, { active: state.source?.quality === q });
+    }
   } else if (kind === "speed") {
     block("menu-title", "Speed");
     for (const rate of SPEEDS) {
-      add(`${rate}×${rate === 1 ? " (normal)" : ""}`, () => setSpeed(rate), { active: Math.abs(els.video.playbackRate - rate) < 0.01 });
+      add(`${rate}×${rate === 1 ? " (normal)" : ""}`, () => setSpeed(rate), { active: Math.abs((isSourceMedia() ? state.source.rate : els.video.playbackRate) - rate) < 0.01 });
     }
   }
   menu.hidden = false;
@@ -1201,11 +1439,11 @@ function updateActiveCue(newIdx) {
   const inSeekGuard = performance.now() < state.seekGuardUntil;
   if (inSeekGuard) return;
 
-  if (state.autoPause && state.activeCueIndex >= 0 && !els.video.paused) {
+  if (state.autoPause && state.activeCueIndex >= 0 && !mediaPaused()) {
     const prev = state.cues[state.activeCueIndex];
     if (prev && state.lastPausedCueId !== prev.id) {
       state.lastPausedCueId = prev.id;
-      els.video.pause();
+      pauseMedia();
     }
   }
   state.activeCueIndex = newIdx;
@@ -1242,21 +1480,20 @@ const hoverPause = {
 
   commit(on) {
     this.inside = on;
-    const v = els.video;
     if (!state.media) return;
     if (on) {
-      if (this.hold || v.paused) return;
+      if (this.hold || mediaPaused()) return;
       this.ownChange = true;
       this.ownTarget = true;
-      v.pause();
+      pauseMedia();
       this.hoverPaused = true;
     } else {
       this.hold = false;
-      if (!this.hoverPaused) return;
+      if (!this.hoverPaused || !els.dictPopup.hidden) return;
       this.ownChange = true;
       this.ownTarget = false;
       this.hoverPaused = false;
-      v.play().catch(() => {});
+      playMedia();
     }
   },
 
@@ -1386,10 +1623,10 @@ function tick() {
   if (els.playerView.hidden) return;
   const v = els.video;
   const t = nowMs();
-  const dur = v.duration || 0;
+  const dur = mediaDuration();
 
   if (!state.dragging) {
-    const pct = dur > 0 ? Math.max(0, Math.min(100, (v.currentTime / dur) * 100)) : 0;
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (mediaTime() / dur) * 100)) : 0;
     els.seekRange.value = String(Math.round(pct * 10));
     els.seekPlayed.style.width = `${pct}%`;
     els.seekThumb.style.left = `${pct}%`;
@@ -1403,13 +1640,19 @@ function tick() {
     lastSlowUpdate = now;
     renderBufferedRanges(v, dur);
     let ahead = 0;
-    for (let i = 0; i < v.buffered.length; i++) {
-      if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime) {
-        ahead = Math.max(ahead, v.buffered.end(i) - v.currentTime);
+    if (!isSourceMedia()) {
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime) {
+          ahead = Math.max(ahead, v.buffered.end(i) - v.currentTime);
+        }
       }
     }
     const s = Math.max(0, Math.round(ahead));
-    els.cacheLabel.textContent = state.media ? `cache: ${s} s` : "";
+    els.cacheLabel.textContent = state.media && !isSourceMedia() ? `cache: ${s} s` : "";
+    if (state.retryDropPos >= 0 && mediaTime() > state.retryDropPos + 30) {
+      state.retryCount = 0;
+      state.retryDropPos = -1;
+    }
   }
 }
 
@@ -1420,7 +1663,7 @@ function showControls() {
   clearTimeout(hideTimer);
   hideTimer = setTimeout(() => {
     const hoveredControls = els.controls.matches(":hover");
-    if (!els.video.paused && els.trackMenu.hidden && !state.dragging && !hoveredControls) {
+    if (!mediaPaused() && els.trackMenu.hidden && !state.dragging && !hoveredControls) {
       els.videoCard.classList.add("controls-hidden", "hide-cursor");
     }
   }, 2500);
@@ -1428,8 +1671,9 @@ function showControls() {
 
 const togglePlay = () => {
   closeDictPopup();
-  if (els.video.paused) els.video.play().catch(() => {});
-  else els.video.pause();
+  if (mediaPaused()) playMedia();
+  else pauseMedia();
+  els.playPauseBtn.textContent = mediaPaused() ? "▶" : "⏸";
 };
 
 function armSeekGuard() {
@@ -1437,23 +1681,23 @@ function armSeekGuard() {
 }
 
 function seekBy(sec) {
-  const v = els.video;
-  if (!v.duration) return;
+  const dur = mediaDuration();
+  if (!dur) return;
   armSeekGuard();
-  v.currentTime = Math.max(0, Math.min(v.duration - 0.1, v.currentTime + sec));
+  seekMedia(Math.max(0, Math.min(dur - 0.1, mediaTime() + sec)));
   state.activeCueIndex = findCueIndexAtTime(nowMs());
   state.activeCueId = state.cues[state.activeCueIndex]?.id ?? -1;
   markActiveCueEl(false);
   renderActiveCue(false);
-  osd(`${sec > 0 ? "+" : ""}${sec}s  ${formatMs(v.currentTime * 1000)}`);
+  osd(`${sec > 0 ? "+" : ""}${sec}s  ${formatMs(mediaTime() * 1000)}`);
 }
 
 function frameStep(dir) {
-  const v = els.video;
-  if (!v.duration) return;
-  v.pause();
+  const dur = mediaDuration();
+  if (!dur) return;
+  pauseMedia();
   armSeekGuard();
-  v.currentTime = Math.max(0, Math.min(v.duration - 0.05, v.currentTime + dir * FRAME_STEP_SEC));
+  seekMedia(Math.max(0, Math.min(dur - 0.05, mediaTime() + dir * FRAME_STEP_SEC)));
   osd(dir > 0 ? "Frame +1" : "Frame −1");
 }
 
@@ -1467,8 +1711,8 @@ function seekToCue(idx) {
   state.lastPausedCueId = -1;
   markActiveCueEl(false);
   renderActiveCue(false);
-  els.video.currentTime = Math.max(0, (cue.startMs + state.syncOffsetMs) / 1000);
-  els.video.play().catch(() => {});
+  seekMedia(Math.max(0, (cue.startMs + state.syncOffsetMs) / 1000));
+  playMedia();
 }
 
 function stepSubtitle(delta) {
@@ -1485,13 +1729,14 @@ function stepSubtitle(delta) {
 }
 
 function setSpeed(rate) {
-  els.video.playbackRate = rate;
+  if (isSourceMedia()) { state.source.rate = rate; sourceCommand("setPlaybackRate", [rate]); }
+  else els.video.playbackRate = rate;
   els.speedBtn.textContent = `${rate}×`;
   osd(`Speed ${rate}×`);
 }
 
 function stepSpeed(dir) {
-  const i = SPEEDS.indexOf(els.video.playbackRate);
+  const i = SPEEDS.indexOf(isSourceMedia() ? state.source.rate : els.video.playbackRate);
   setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, (i < 0 ? 3 : i) + dir))]);
 }
 
@@ -1508,8 +1753,8 @@ function setTranslate(on) {
   prefs.translate = state.translate;
   savePrefs();
   els.translateBtn.classList.toggle("is-on", state.translate);
-  els.translateBtn.setAttribute("aria-pressed", String(state.translate));
-  els.translateBtn.textContent = `Translate: ${state.translate ? "ON" : "OFF"}`;
+  els.translateBtn.setAttribute("aria-checked", String(state.translate));
+  if (els.translateCheck) els.translateCheck.checked = state.translate;
   renderActiveCue(false);
 }
 
@@ -1601,7 +1846,7 @@ async function copyWordSafe(word) {
 }
 
 async function showDictionary(word, rect, cueIndex = -1, { fromLearning = false } = {}) {
-  if (!fromLearning && state.media) els.video.pause();
+  if (!fromLearning && state.media) pauseMedia();
   state.dict.abort?.abort();
   const abort = new AbortController();
   const seq = ++state.dict.seq;
@@ -1654,7 +1899,12 @@ async function showDictionary(word, rect, cueIndex = -1, { fromLearning = false 
       placeDictPopup(rect);
     });
 
-  lookupDictionary(word, prefs.studyLang)
+  (async () => {
+    const lang = prefs.studyLang.split("-")[0];
+    const offline = await lookupOfflineDictionary(word, lang).catch(() => null);
+    if (offline?.entries?.length) return offline;
+    return lookupDictionary(word, prefs.studyLang);
+  })()
     .catch(() => ({ phonetic: "", audioUrl: "", entries: [] }))
     .then((dict) => {
       if (state.dict.seq !== seq) return;
@@ -1679,6 +1929,13 @@ async function showDictionary(word, rect, cueIndex = -1, { fromLearning = false 
             div.textContent = `${idx + 1}. ${d}`;
             els.dictDefs.appendChild(div);
             defLines.push(e.pos ? `${e.pos}: ${d}` : d);
+            const example = e.examples?.[idx];
+            if (example) {
+              const ex = document.createElement("div");
+              ex.className = "dict-example";
+              ex.textContent = `“${example}”`;
+              els.dictDefs.appendChild(ex);
+            }
           });
         }
         state.dict.defs = defLines.join("\n");
@@ -1752,7 +2009,18 @@ function syncSettingsProviderVisibility() {
   els.openaiGroup.hidden = provider !== "openai" && ctx !== "openai";
 }
 
-function openSettings() {
+function setSettingsTab(tab) {
+  const addons = tab === "addons";
+  els.settingsTabAll.classList.toggle("is-active", !addons);
+  els.settingsTabAddons.classList.toggle("is-active", addons);
+  els.settingsTabAll.setAttribute("aria-selected", String(!addons));
+  els.settingsTabAddons.setAttribute("aria-selected", String(addons));
+  els.settingsAllPane.hidden = addons;
+  els.settingsAddonsPane.hidden = !addons;
+  if (addons && !state.addonsLoaded) loadAddons();
+}
+
+function openSettings(tab = "all") {
   els.translationProviderSelect.value = state.settings.provider || "gtx";
   els.apiKeyInput.value = state.settings.apiKey || "";
   els.openaiBaseUrlInput.value = state.settings.openaiBaseUrl || "https://api.openai.com/v1";
@@ -1766,9 +2034,286 @@ function openSettings() {
   els.openSubtitlesApiKeyInput.value = state.settings.openSubtitlesApiKey || "";
   els.googleClientIdInput.value = state.settings.googleClientId || "";
   els.backupScheduleSelect.value = state.settings.backupSchedule || "off";
+  els.themeSelect.value = prefs.theme;
+  els.translateCheck.checked = state.translate;
+  els.hoverDictCheck.checked = Boolean(prefs.hoverDictionary);
+  els.qualitySelect.value = String(prefs.quality || 720);
+  els.versionLabel.textContent = `Version ${APP_VERSION}`;
   syncGoogleBackupUi();
   syncSettingsProviderVisibility();
   els.settingsModal.hidden = false;
+  setSettingsTab(tab);
+}
+
+// ── Add-ons (registry, one-click install) ───────────────────────────────────
+function addonKind(entry) {
+  if (entry.kind === "dictionary") return "dictionary";
+  const blob = `${entry.id} ${entry.name}`.toLowerCase();
+  if (/whisper|speech|subtitle/.test(blob)) return "speech";
+  return "source";
+}
+
+function setAddonsStatus(text, isErr = false) {
+  els.addonsStatus.hidden = !text;
+  els.addonsStatus.textContent = text || "";
+  els.addonsStatus.className = "hint-text" + (isErr ? " is-err" : "");
+}
+
+async function loadAddons(force = false) {
+  setAddonsStatus("Loading add-ons…");
+  try {
+    state.addons = await fetchRegistry();
+    state.addonsLoaded = true;
+    setAddonsStatus("");
+  } catch (err) {
+    if (!force && state.addons.length) setAddonsStatus("");
+    else setAddonsStatus(`Could not load the add-on list. ${err.message || err}`, true);
+  }
+  renderAddons();
+}
+
+function renderAddons() {
+  const installed = getInstalledAddons();
+  const query = els.addonsSearchInput.value || "";
+  const visible = searchAddons(state.addons, query);
+  els.addonsList.innerHTML = "";
+  if (!visible.length) {
+    const empty = document.createElement("div");
+    empty.className = "history-empty";
+    empty.textContent = state.addons.length ? "No add-ons match your search." : "No add-ons loaded yet.";
+    els.addonsList.appendChild(empty);
+    return;
+  }
+  for (const group of groupAddons(visible)) {
+    if (!group.items.length) continue;
+    const heading = document.createElement("h3");
+    heading.className = "addons-group";
+    heading.textContent = group.label;
+    els.addonsList.appendChild(heading);
+    for (const entry of group.items) {
+      const kind = addonKind(entry);
+      const stateFor = installed[entry.id];
+      const row = document.createElement("div");
+      row.className = "addon-row";
+      const main = document.createElement("div");
+      main.className = "addon-main";
+      const title = document.createElement("div");
+      title.className = "addon-title";
+      title.textContent = entry.name;
+      const badge = document.createElement("span");
+      badge.className = "addon-badge";
+      badge.textContent = entry.official ? "Official" : "Community";
+      title.appendChild(badge);
+      const help = document.createElement("div");
+      help.className = "addon-help";
+      help.textContent = [entry.help, entry.author ? `by ${entry.author}` : "",
+        stateFor?.version ? `Installed ${stateFor.version}` : ""].filter(Boolean).join(" · ");
+      main.append(title, help);
+      row.appendChild(main);
+
+      const controls = document.createElement("div");
+      controls.className = "addon-controls";
+      if (stateFor && kind !== "dictionary") {
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "switch" + (stateFor.enabled !== false ? " is-on" : "");
+        toggle.setAttribute("role", "switch");
+        toggle.setAttribute("aria-checked", String(stateFor.enabled !== false));
+        toggle.title = stateFor.enabled !== false ? "On" : "Off";
+        toggle.innerHTML = '<span class="switch-knob"></span>';
+        toggle.addEventListener("click", () => {
+          setAddonState(entry.id, { enabled: stateFor.enabled === false });
+          renderAddons();
+        });
+        controls.appendChild(toggle);
+      }
+      const installBtn = document.createElement("button");
+      installBtn.type = "button";
+      installBtn.className = stateFor ? "mini-btn" : "primary-btn addon-install";
+      installBtn.textContent = stateFor ? "Update" : "Install";
+      installBtn.addEventListener("click", () => installAddon(entry, installBtn));
+      controls.appendChild(installBtn);
+      if (stateFor) {
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "mini-btn";
+        removeBtn.textContent = "Remove";
+        removeBtn.addEventListener("click", async () => {
+          if (kind === "dictionary") {
+            const lang = stateFor.language || entry.id;
+            await removeDictionaryPack(lang).catch(() => {});
+          }
+          removeAddonState(entry.id);
+          renderAddons();
+        });
+        controls.appendChild(removeBtn);
+      }
+      row.appendChild(controls);
+      els.addonsList.appendChild(row);
+    }
+  }
+}
+
+async function installAddon(entry, btn) {
+  const kind = addonKind(entry);
+  btn.disabled = true;
+  const oldText = btn.textContent;
+  btn.textContent = "Installing…";
+  try {
+    const latest = await (await fetch(entry.latestUrl, { cache: "no-cache" })).json();
+    if (kind === "dictionary") {
+      setAddonsStatus(`Downloading ${entry.name}… this can be large.`);
+      const result = await installDictionaryPack({
+        entry, latest,
+        onProgress: (done, total) => {
+          if (total) setAddonsStatus(`Downloading ${entry.name}… ${Math.round(done / total * 100)}%`);
+        }
+      });
+      setAddonState(entry.id, {
+        kind, version: latest.version || result?.version || "",
+        language: latest.language || result?.language || entry.id,
+        enabled: true, installedAt: new Date().toISOString()
+      });
+    } else {
+      // Web add-ons are built in; installing turns them on. No code is downloaded.
+      setAddonState(entry.id, {
+        kind, version: latest.version || "", enabled: true,
+        installedAt: new Date().toISOString()
+      });
+    }
+    setAddonsStatus(`${entry.name} installed.`);
+    renderAddons();
+  } catch (err) {
+    setAddonsStatus(`Install failed: ${err.message || err}`, true);
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+}
+
+async function installAddonFromFile(file) {
+  if (!file) return;
+  try {
+    if (/\.lpdpack$/i.test(file.name)) {
+      setAddonsStatus(`Installing ${file.name}…`);
+      const result = await installDictionaryPack({ file });
+      const lang = result?.language || "";
+      setAddonState(lang || file.name, {
+        kind: "dictionary", version: result?.version || "", language: lang,
+        enabled: true, installedAt: new Date().toISOString()
+      });
+      setAddonsStatus("Dictionary installed.");
+    } else if (/\.json$/i.test(file.name)) {
+      const manifest = JSON.parse(await file.text());
+      if (!manifest.id || !manifest.name) throw new Error("That file is not an add-on description.");
+      setAddonState(manifest.id, {
+        kind: addonKind(manifest), version: manifest.version || "",
+        language: manifest.language || "", enabled: true,
+        installedAt: new Date().toISOString()
+      });
+      setAddonsStatus(`${manifest.name} installed.`);
+    } else {
+      throw new Error("Choose a dictionary pack (.lpdpack) or add-on description (.json).");
+    }
+    renderAddons();
+  } catch (err) {
+    setAddonsStatus(`Install failed: ${err.message || err}`, true);
+  }
+}
+
+// ── Make subtitles (browser speech recognition) ─────────────────────────────
+async function openAsrModal() {
+  if (!speechAddonEnabled()) {
+    osd("Install “Make subtitles from speech” in Settings → Add-ons first");
+    openSettings("addons");
+    return;
+  }
+  if (!state.media) {
+    osd("Open a video first");
+    return;
+  }
+  if (isSourceMedia()) {
+    osd("Speech subtitles need a local file or direct link");
+    return;
+  }
+  const { ASR_MODELS } = await import("./asr.js");
+  els.asrModelSelect.innerHTML = "";
+  for (const m of ASR_MODELS) {
+    els.asrModelSelect.add(new Option(`${m.label}${m.sizeHint ? ` (${m.sizeHint})` : ""}`, m.id));
+  }
+  els.asrLangSelect.innerHTML = "";
+  for (const [code, name] of LANGUAGES) els.asrLangSelect.add(new Option(name, code.split("-")[0]));
+  els.asrLangSelect.value = prefs.studyLang.split("-")[0];
+  els.asrStatus.hidden = true;
+  els.asrProgress.hidden = true;
+  els.asrProgress.value = 0;
+  els.startAsrBtn.disabled = false;
+  els.asrModal.hidden = false;
+}
+
+function closeAsrModal() {
+  state.asrAbort?.abort();
+  state.asrAbort = null;
+  els.asrModal.hidden = true;
+  focusPlayer();
+}
+
+async function runAsr() {
+  const { transcribeAudio } = await import("./asr.js");
+  state.asrAbort = new AbortController();
+  els.startAsrBtn.disabled = true;
+  els.asrStatus.hidden = false;
+  els.asrProgress.hidden = false;
+  els.asrStatus.textContent = "Preparing…";
+  try {
+    const result = await transcribeAudio({
+      file: state.media.file || null,
+      url: state.media.file ? "" : state.media.url,
+      model: els.asrModelSelect.value,
+      language: els.asrLangSelect.value,
+      signal: state.asrAbort.signal,
+      onProgress: (info) => {
+        const pct = typeof info === "number" ? info : info?.progress;
+        if (typeof pct === "number" && Number.isFinite(pct)) {
+          els.asrProgress.value = Math.max(0, Math.min(100, pct <= 1 ? pct * 100 : pct));
+        }
+        const label = typeof info === "object" ? (info.status || info.file || "") : "";
+        if (label) els.asrStatus.textContent = String(label);
+      }
+    });
+    if (!result.cues?.length) throw new Error("No speech was found.");
+    addExternalSubtitleText("Generated subtitles", cuesToVtt(result.cues));
+    closeAsrModal();
+    osd(`Generated subtitles • ${result.cues.length} cue(s)`);
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    els.asrStatus.textContent = err.message || String(err);
+    els.startAsrBtn.disabled = false;
+  }
+}
+
+// ── Hover dictionary (offline pack only, instant, no pause) ────────────────
+let hoverDictTimer = null;
+let hoverDictSeq = 0;
+async function showHoverDict(word, rect) {
+  if (!prefs.hoverDictionary) return;
+  const lang = prefs.studyLang.split("-")[0];
+  if (!(await hasOfflineDictionary(lang).catch(() => false))) return;
+  const seq = ++hoverDictSeq;
+  const result = await lookupOfflineDictionary(word, lang).catch(() => null);
+  if (seq !== hoverDictSeq || !result?.entries?.length) return;
+  const first = result.entries[0];
+  els.hoverDict.textContent = first.defs?.[0] || "";
+  if (!els.hoverDict.textContent) return;
+  els.hoverDict.hidden = false;
+  const w = Math.min(320, window.innerWidth - 16);
+  els.hoverDict.style.maxWidth = `${w}px`;
+  els.hoverDict.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, rect.left))}px`;
+  els.hoverDict.style.top = `${Math.max(8, rect.top - els.hoverDict.offsetHeight - 8)}px`;
+}
+function hideHoverDict() {
+  hoverDictSeq += 1;
+  clearTimeout(hoverDictTimer);
+  els.hoverDict.hidden = true;
 }
 
 // ── OpenSubtitles Modal ─────────────────────────────────────────────────────
@@ -2096,6 +2641,7 @@ function initLanguageSelectors() {
     prefs.studyLang = els.studyLangSelect.value;
     prefs.nativeLang = els.nativeLangSelect.value;
     savePrefs();
+    learningCtrl.setStudyLang?.(prefs.studyLang);
     state.cueTransCache.clear();
     renderActiveCue(true);
     blurActiveControl();
@@ -2132,7 +2678,7 @@ const KEYS = {
   "0": () => applyVolume(prefs.volume + 5, true),
   l: () => els.layoutBtn.click(),
   f: toggleFullscreen,
-  m: () => { els.video.muted = !els.video.muted; osd(els.video.muted ? "Muted" : "Unmuted"); },
+  m: () => els.muteBtn.click(),
   "?": toggleShortcuts,
   F1: toggleShortcuts
 };
@@ -2154,10 +2700,22 @@ function bindEvents() {
     openFile(e.target.files?.[0]);
     e.target.value = "";
   });
-  els.clearRecentBtn.addEventListener("click", () => {
-    prefs.recent = [];
+  els.historyBtn.addEventListener("click", () => { toggleHistory(); blurActiveControl(); });
+  els.closeHistoryBtn.addEventListener("click", closeHistory);
+  els.historyModal.addEventListener("click", (e) => { if (e.target === els.historyModal) closeHistory(); });
+  els.historySearchInput.addEventListener("input", renderHistory);
+  els.clearHistoryBtn.addEventListener("click", () => {
+    prefs.history = [];
     savePrefs();
-    renderRecentList();
+    renderHistory();
+  });
+  els.playTabBtn.addEventListener("click", () => {
+    if (state.learningOpen) closeLearning();
+    blurActiveControl();
+  });
+  els.practiceTabBtn.addEventListener("click", () => {
+    if (!state.learningOpen) openLearning();
+    blurActiveControl();
   });
 
   // Drag & drop (files or URLs) anywhere in the app
@@ -2219,7 +2777,6 @@ function bindEvents() {
     setLayout(LAYOUTS[(i + 1) % LAYOUTS.length][0]);
     blurActiveControl();
   });
-  els.learningBtn.addEventListener("click", () => { openLearning(); blurActiveControl(); });
   els.shortcutsBtn.addEventListener("click", () => { toggleShortcuts(); blurActiveControl(); });
   els.settingsBtn.addEventListener("click", () => { openSettings(); blurActiveControl(); });
 
@@ -2249,14 +2806,55 @@ function bindEvents() {
     seekTimer = setTimeout(() => state.provider?.onSeek(nowMs()), 120);
   });
   v.addEventListener("error", () => {
-    if (!state.media || !v.getAttribute("src")) return;
+    if (!state.media || !v.getAttribute("src") || isSourceMedia()) return;
     const code = v.error?.code;
+    if ((code === 2 || code === 3) && state.retryCount < 2 && state.media.kind === "remote") {
+      state.retryCount += 1;
+      state.retryDropPos = v.currentTime || 0;
+      const pos = state.retryDropPos;
+      const wasPaused = v.paused;
+      osd("Connection dropped. Trying again…");
+      setTimeout(() => {
+        if (!state.media) return;
+        v.src = state.media.src;
+        v.addEventListener("loadedmetadata", () => {
+          v.currentTime = pos;
+          if (!wasPaused) v.play().catch(() => {});
+        }, { once: true });
+        v.load();
+      }, state.retryCount === 1 ? 1000 : 2500);
+      return;
+    }
     const msg = code === 4
       ? "This browser can't play this video (codec/container not supported, or the link is blocked)."
       : code === 2 ? "Network error while loading the video." : `Playback error ${code || ""}`;
     els.subStatus.textContent = msg;
     osd(msg);
   });
+  // Source embed state messages
+  window.addEventListener("message", (ev) => {
+    if (!state.source || ev.source !== els.sourceFrame.contentWindow) return;
+    let data = ev.data;
+    if (typeof data === "string") { try { data = JSON.parse(data); } catch { return; } }
+    const info = data?.info;
+    if (!info) return;
+    if (typeof info.currentTime === "number") state.source.time = info.currentTime;
+    if (typeof info.duration === "number" && info.duration > 0) state.source.duration = info.duration;
+    if (typeof info.playerState === "number") {
+      state.source.paused = info.playerState !== 1;
+      els.playPauseBtn.textContent = state.source.paused ? "▶" : "⏸";
+    }
+    if (typeof info.playbackRate === "number") state.source.rate = info.playbackRate;
+  });
+  els.sourceFrame.addEventListener("load", () => {
+    if (!state.source) return;
+    sourceCommand("setPlaybackQuality", [`hd${state.source.quality}`]);
+    sourceCommand("setVolume", [Math.min(100, prefs.volume)]);
+    // Ask the embed to report state
+    els.sourceFrame.contentWindow?.postMessage(
+      JSON.stringify({ event: "listening", id: "langplayer" }), "*");
+  });
+  els.qualityBtn.addEventListener("click", (e) => { e.stopPropagation(); openMenu("quality"); });
 
   // Controls & auto-hide
   els.videoCard.addEventListener("mousemove", showControls);
@@ -2277,7 +2875,7 @@ function bindEvents() {
 
   // Seek bar with hover timestamp tooltip & expanding rail
   els.seekTrack.addEventListener("mousemove", (e) => {
-    const dur = v.duration || 0;
+    const dur = mediaDuration();
     if (dur <= 0) {
       els.seekHoverTip.hidden = true;
       return;
@@ -2292,17 +2890,17 @@ function bindEvents() {
   els.seekRange.addEventListener("input", () => {
     state.dragging = true;
     els.seekTrack.classList.add("is-dragging");
-    const dur = v.duration || 0;
+    const dur = mediaDuration();
     const pct = Number(els.seekRange.value) / 10;
     els.seekPlayed.style.width = `${pct}%`;
     els.seekThumb.style.left = `${pct}%`;
     els.timeLabel.textContent = `${formatMs((pct / 100) * dur * 1000)} / ${formatMs(dur * 1000)}`;
   });
   els.seekRange.addEventListener("change", () => {
-    const dur = v.duration || 0;
+    const dur = mediaDuration();
     if (dur > 0) {
       armSeekGuard();
-      v.currentTime = (Number(els.seekRange.value) / 1000) * dur;
+      seekMedia((Number(els.seekRange.value) / 1000) * dur);
     }
     state.dragging = false;
     els.seekTrack.classList.remove("is-dragging");
@@ -2321,7 +2919,14 @@ function bindEvents() {
   v.addEventListener("volumechange", () => {
     els.muteBtn.textContent = v.muted || prefs.volume === 0 ? "🔇" : "🔈";
   });
-  els.muteBtn.addEventListener("click", () => { v.muted = !v.muted; blurActiveControl(); });
+  els.muteBtn.addEventListener("click", () => {
+    if (isSourceMedia()) {
+      state.source.muted = !state.source.muted;
+      sourceCommand(state.source.muted ? "mute" : "unMute");
+      els.muteBtn.textContent = state.source.muted ? "🔇" : "🔈";
+    } else v.muted = !v.muted;
+    blurActiveControl();
+  });
   els.fullscreenBtn.addEventListener("click", () => { toggleFullscreen(); blurActiveControl(); });
   els.extSubInput.addEventListener("change", (e) => {
     loadExternalSub(e.target.files?.[0]);
@@ -2346,9 +2951,24 @@ function bindEvents() {
     blurActiveControl();
   });
 
-  for (const el of [els.panelOrig, els.overlayOrig]) {
-    el.addEventListener("mouseenter", () => hoverPause.setInside(true));
-    el.addEventListener("mouseleave", () => hoverPause.setInside(false));
+  for (const el of [els.panelOrig, els.overlayOrig, els.transcriptList]) {
+    el.addEventListener("mouseenter", () => {
+      if (el !== els.transcriptList) hoverPause.setInside(true);
+    });
+    el.addEventListener("mouseleave", () => {
+      if (el !== els.transcriptList) hoverPause.setInside(false);
+      hideHoverDict();
+    });
+    el.addEventListener("mouseover", (e) => {
+      const word = e.target.closest?.(".word-token");
+      if (!word) return;
+      clearTimeout(hoverDictTimer);
+      hoverDictTimer = setTimeout(() =>
+        showHoverDict(word.dataset.word || word.textContent, word.getBoundingClientRect()), 80);
+    });
+    el.addEventListener("mouseout", (e) => {
+      if (e.target.closest?.(".word-token")) hideHoverDict();
+    });
   }
 
   // Clicks: words → dictionary, transcript row / strip segment → seek, outside → close popups
@@ -2390,6 +3010,8 @@ function bindEvents() {
       if (!els.openSubtitlesModal.hidden) closeOpenSubtitlesModal();
       if (!els.signInModal.hidden) closeSignInModal();
       if (!els.settingsModal.hidden) closeSettings();
+      if (!els.historyModal.hidden) closeHistory();
+      if (!els.asrModal.hidden) closeAsrModal();
       if (!els.shortcutsModal.hidden) {
         els.shortcutsModal.hidden = true;
         focusPlayer();
@@ -2406,7 +3028,25 @@ function bindEvents() {
       els.localFileInput.click();
       return;
     }
-    if (!els.settingsModal.hidden || !els.shortcutsModal.hidden || !els.openSubtitlesModal.hidden || !els.signInModal.hidden || state.learningOpen) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === ",") {
+      e.preventDefault();
+      openSettings();
+      return;
+    }
+    const inEditable = ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) || e.target.isContentEditable;
+    if (!inEditable && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "h" &&
+        els.settingsModal.hidden && els.shortcutsModal.hidden) {
+      e.preventDefault();
+      toggleHistory();
+      return;
+    }
+    if (!inEditable && e.key.toLowerCase() === "g" && !els.dictPopup.hidden) {
+      e.preventDefault();
+      saveCurrentDictWord();
+      return;
+    }
+    if (!els.settingsModal.hidden || !els.shortcutsModal.hidden || !els.openSubtitlesModal.hidden ||
+        !els.signInModal.hidden || !els.historyModal.hidden || !els.asrModal.hidden || state.learningOpen) return;
     if (els.playerView.hidden) return;
     if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) && e.target.type !== "range") return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2419,6 +3059,39 @@ function bindEvents() {
   });
 
   // Settings modal
+  els.settingsTabAll.addEventListener("click", () => setSettingsTab("all"));
+  els.settingsTabAddons.addEventListener("click", () => setSettingsTab("addons"));
+  for (const btn of document.querySelectorAll(".settings-nav button")) {
+    btn.addEventListener("click", () => {
+      for (const b of document.querySelectorAll(".settings-nav button")) b.classList.toggle("is-active", b === btn);
+      els.settingsBody.querySelector(`[data-section="${btn.dataset.nav}"]`)
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+  els.addonsSearchInput.addEventListener("input", renderAddons);
+  els.refreshAddonsBtn.addEventListener("click", () => loadAddons(true));
+  els.installAddonFileBtn.addEventListener("click", () => els.addonFileInput.click());
+  els.addonFileInput.addEventListener("change", (e) => {
+    installAddonFromFile(e.target.files?.[0]);
+    e.target.value = "";
+  });
+  els.themeSelect.addEventListener("change", () => applyTheme(els.themeSelect.value));
+  els.translateCheck.addEventListener("change", () => setTranslate(els.translateCheck.checked));
+  els.makeSubtitlesBtn.addEventListener("click", () => { closeSettings(); openAsrModal(); });
+  els.closeAsrBtn.addEventListener("click", closeAsrModal);
+  els.cancelAsrBtn.addEventListener("click", closeAsrModal);
+  els.startAsrBtn.addEventListener("click", runAsr);
+  els.asrModal.addEventListener("click", (e) => { if (e.target === els.asrModal) closeAsrModal(); });
+  els.checkUpdatesBtn.addEventListener("click", async () => {
+    els.updateStatus.textContent = "Checking…";
+    try {
+      const reg = await navigator.serviceWorker?.getRegistration();
+      if (reg) await reg.update();
+      els.updateStatus.textContent = "You are up to date. Reload the page if an update was just downloaded.";
+    } catch {
+      els.updateStatus.textContent = "Could not check right now.";
+    }
+  });
   els.translationProviderSelect.addEventListener("change", syncSettingsProviderVisibility);
   els.contextProviderSelect.addEventListener("change", syncSettingsProviderVisibility);
   els.closeSettingsBtn.addEventListener("click", closeSettings);
@@ -2453,6 +3126,9 @@ function bindEvents() {
       backupSchedule: els.backupScheduleSelect.value || "off"
     };
     prefs.autoPlayWordAudio = Boolean(els.autoPlayWordAudioCheck.checked);
+    prefs.hoverDictionary = Boolean(els.hoverDictCheck.checked);
+    prefs.quality = Number(els.qualitySelect.value) || 720;
+    applyTheme(els.themeSelect.value);
     prefs.subtitleScale = Number(els.subtitleScaleRange.value) || 1;
     saveSettings();
     savePrefs();
@@ -2495,13 +3171,18 @@ function bindEvents() {
 }
 
 async function init() {
+  for (const el of document.querySelectorAll(".copyright")) {
+    el.textContent = `© ${new Date().getFullYear()} LangPlayer. Md Palash Hossain.`;
+  }
+  applyTheme(prefs.theme);
+  window.matchMedia?.("(prefers-color-scheme: dark)")
+    .addEventListener?.("change", () => { if (prefs.theme === "system") applyTheme("system"); });
   initLanguageSelectors();
   bindEvents();
   applySubtitleScale(prefs.subtitleScale);
   setSyncOffset(state.syncOffsetMs, false);
   setLayout(prefs.layout);
   setTranslate(state.translate);
-  renderRecentList();
   requestAnimationFrame(tick);
   checkScheduledBackup();
   setInterval(checkScheduledBackup, 15 * 60 * 1000);

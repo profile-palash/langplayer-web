@@ -89,8 +89,23 @@ async function prepare(rawUrl, appOrigin) {
   return { finalUrl, totalSize, filename: inferFilename(res, finalUrl), contentType, rangeOk: res.status === 206 };
 }
 
+async function fetchWithRetry(url, options) {
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if (res.status < 500 && res.status !== 429) return res;
+      lastErr = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+    await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+  }
+  throw lastErr;
+}
+
 async function fetchRange(url, start, end) {
-  const res = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, redirect: "follow" });
+  const res = await fetchWithRetry(url, { headers: { Range: `bytes=${start}-${end}` }, redirect: "follow" });
   if (!res.ok && res.status !== 206) throw new Error(`HTTP ${res.status}`);
   if (res.status === 200 && start > 0) {
     try { await res.body?.cancel(); } catch {}
