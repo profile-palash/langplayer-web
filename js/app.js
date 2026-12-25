@@ -10,6 +10,7 @@ import {
   lookupDictionary,
   explainWordInContext,
   DEFAULT_CONTEXT_PROMPT,
+  setExtensionPrepare,
   speakWord
 } from "./translate.js";
 import {
@@ -344,6 +345,9 @@ const saveSettings = () => {
   }
 };
 
+// Use the extension whenever a web fetch needs it (hosts without CORS).
+const prepareViaExtension = (url) => (bridge.available ? bridge.prepare(url) : Promise.reject(new Error("Extension not connected")));
+setExtensionPrepare((url) => (bridge.available ? bridge.prepare(url) : Promise.reject(new Error("Extension not connected"))));
 const bridge = new ExtensionBridge((online) => {
   els.bridgeBadge.classList.toggle("is-ok", online);
   els.bridgeBadgeText.textContent = online ? "Extension: connected" : "Extension: not detected";
@@ -2052,7 +2056,7 @@ async function downloadChosenOfflineDict() {
     const { meta, dbBlob } = await downloadOfflineDictionary(code, {
       // GitHub release downloads send no CORS header; the extension lets this
       // page read that host. Without it, a plain message explains the block.
-      prepareDownload: bridge.available ? (url) => bridge.prepare(url) : null,
+      prepareDownload: bridge.available ? prepareViaExtension : null,
       onProgress: (ratio) => {
         if (typeof ratio === "number") els.offlineDictProgress.value = Math.round(ratio * 100);
       }
@@ -2250,7 +2254,8 @@ async function runOpenSubtitlesSearch() {
       query,
       language: els.openSubsLangSelect.value,
       apiKey: state.settings.openSubtitlesApiKey,
-      signal: openSubsAbort.signal
+      signal: openSubsAbort.signal,
+      prepareDownload: bridge.available ? prepareViaExtension : null
     });
     setOpenSubsStatus(rows.length ? `${rows.length} subtitles found — click one to load` : "No subtitles found.");
     for (const row of rows) {
@@ -2295,7 +2300,8 @@ async function runOpenSubtitlesSearch() {
             fileId: row.fileId,
             fileName: row.name,
             apiKey: state.settings.openSubtitlesApiKey,
-            signal: openSubsAbort.signal
+            signal: openSubsAbort.signal,
+            prepareDownload: bridge.available ? prepareViaExtension : null
           });
           addExternalSubtitleText(subName, text);
           closeOpenSubtitlesModal();

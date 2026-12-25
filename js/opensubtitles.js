@@ -50,7 +50,18 @@ function getHeaders(apiKey) {
   };
 }
 
-export async function searchOpenSubtitles({ query, language = "", apiKey = "", baseUrl = DEFAULT_BASE, signal } = {}) {
+// prepareDownload (extension bridge) unblocks hosts without CORS before fetching.
+async function fetchPrepared(url, options, prepareDownload) {
+  try {
+    return await fetch(url, options);
+  } catch (err) {
+    if (!prepareDownload || err?.name === "AbortError") throw err;
+    await prepareDownload(url).catch(() => {});
+    return fetch(url, options);
+  }
+}
+
+export async function searchOpenSubtitles({ query, language = "", apiKey = "", baseUrl = DEFAULT_BASE, signal, prepareDownload } = {}) {
   const q = String(query || "").trim();
   if (!q) throw new Error("Enter a movie or TV show title.");
 
@@ -59,10 +70,10 @@ export async function searchOpenSubtitles({ query, language = "", apiKey = "", b
   if (language && language.trim()) params.set("languages", language.trim().toLowerCase());
   params.set("query", q);
 
-  const res = await fetch(`${base}/api/v1/subtitles?${params.toString()}`, {
+  const res = await fetchPrepared(`${base}/api/v1/subtitles?${params.toString()}`, {
     headers: getHeaders(apiKey),
     signal
-  });
+  }, prepareDownload);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data?.message || `OpenSubtitles search failed (HTTP ${res.status})`);
@@ -91,12 +102,12 @@ function decodeSubtitleBytes(bytes) {
   return text;
 }
 
-export async function downloadOpenSubtitle({ fileId, fileName = "", apiKey = "", baseUrl = DEFAULT_BASE, signal } = {}) {
+export async function downloadOpenSubtitle({ fileId, fileName = "", apiKey = "", baseUrl = DEFAULT_BASE, signal, prepareDownload } = {}) {
   const id = Number(fileId || 0);
   if (id <= 0) throw new Error("Invalid subtitle file ID.");
 
   const base = String(baseUrl || DEFAULT_BASE).replace(/\/+$/, "");
-  const res = await fetch(`${base}/api/v1/download`, {
+  const res = await fetchPrepared(`${base}/api/v1/download`, {
     method: "POST",
     headers: {
       ...getHeaders(apiKey),
@@ -104,7 +115,7 @@ export async function downloadOpenSubtitle({ fileId, fileName = "", apiKey = "",
     },
     body: JSON.stringify({ file_id: id, sub_format: "srt" }),
     signal
-  });
+  }, prepareDownload);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data?.message || `OpenSubtitles download failed (HTTP ${res.status})`);
@@ -115,7 +126,7 @@ export async function downloadOpenSubtitle({ fileId, fileName = "", apiKey = "",
   let name = data?.file_name || fileName || "opensubtitles.srt";
   if (!name.includes(".")) name += ".srt";
 
-  const fileRes = await fetch(link, { signal });
+  const fileRes = await fetchPrepared(link, { signal }, prepareDownload);
   if (!fileRes.ok) {
     throw new Error(`Failed to fetch subtitle file (HTTP ${fileRes.status})`);
   }

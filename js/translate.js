@@ -12,6 +12,11 @@ export const DEFAULT_CONTEXT_PROMPT =
   "If used as an idiom or phrase, give its definition too.\n\n" +
   "{cues}";
 
+// Companion extension: when connected, app.js registers a prepare(url) that
+// lets this page read hosts without CORS (DeepL, custom AI servers, ...).
+let extensionPrepare = null;
+export function setExtensionPrepare(fn) { extensionPrepare = typeof fn === "function" ? fn : null; }
+
 let memCache = null; // Map<string, string> ordered oldest -> newest for LRU
 
 function getCache() {
@@ -172,7 +177,15 @@ async function fetchWithRetry(url, options = {}, signal) {
   const opts = signal ? { ...options, signal } : { ...options };
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     if (signal?.aborted) throw abortError();
-    const res = await fetch(url, opts);
+    let res;
+    try {
+      res = await fetch(url, opts);
+    } catch (err) {
+      // Blocked by CORS: let the extension unblock this host, then retry once.
+      if (!extensionPrepare || err?.name === "AbortError") throw err;
+      await extensionPrepare(url).catch(() => {});
+      res = await fetch(url, opts);
+    }
     if (res.status !== 429 || attempt === MAX_RETRIES) {
       return res;
     }
@@ -548,7 +561,7 @@ export async function lookupDictionary(word, lang = "en") {
 
   // 1. Try Free Dictionary API
   try {
-    const res = await fetch(
+    const res = await fetchWithRetry(
       `https://api.dictionaryapi.dev/api/v2/entries/${encodeURIComponent(lang)}/${encodeURIComponent(clean)}`
     );
     if (res.ok) {
@@ -572,7 +585,7 @@ export async function lookupDictionary(word, lang = "en") {
 
   // 2. Fallback: Wiktionary REST API
   try {
-    const res = await fetch(
+    const res = await fetchWithRetry(
       `https://${encodeURIComponent(lang)}.wiktionary.org/api/rest_v1/page/definition/${encodeURIComponent(clean)}`
     );
     if (res.ok) {
